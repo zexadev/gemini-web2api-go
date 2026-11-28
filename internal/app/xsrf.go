@@ -3,6 +3,7 @@ package app
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,8 +25,11 @@ import (
 // 绑定，所以按 cookie 分别缓存。实测同一 token 可以复用，过期后服务端还是回 xsrf
 // 错误，调用方拿到这个错要 invalidate 再取一次。
 var (
-	xsrfMu    sync.Mutex
-	xsrfCache = map[string]xsrfEntry{}
+	xsrfMu                   sync.Mutex
+	xsrfCache                = map[string]xsrfEntry{}
+	errMissingXSRFToken      = errors.New("no SNlM0e in page (cookie expired or not signed in)")
+	errEmptyAccountCookie    = errors.New("account cookie is empty")
+	errMissingAccountSAPISID = errors.New("processSession requires SAPISID in the account cookie")
 )
 
 type xsrfEntry struct {
@@ -106,6 +110,25 @@ func getXSRF(cookie string, authuser int, proxyURL string) (string, error) {
 	xsrfCache[key] = e
 	xsrfMu.Unlock()
 	return e.token, nil
+}
+
+// getGenerationXSRF keeps an available legacy token for uploads/media/history,
+// but its absence must not block processSession: that transport authenticates
+// with Cookie + SAPISIDHASH, not the legacy at form field. The actual request
+// and strict_model still validate the credentials/model. Other fetch errors
+// (redirects, 401/403, network failures) retain the existing recovery path.
+func getGenerationXSRF(cookie string, authuser int, proxyURL string, webChannel bool) (string, error) {
+	if strings.TrimSpace(cookie) == "" {
+		return "", errEmptyAccountCookie
+	}
+	if webChannel && extractSAPISID(cookie) == "" {
+		return "", errMissingAccountSAPISID
+	}
+	token, err := getXSRF(cookie, authuser, proxyURL)
+	if webChannel && errors.Is(err, errMissingXSRFToken) {
+		return "", nil
+	}
+	return token, err
 }
 
 // getUploadTokens 取上传要用的 Push-ID / X-Client-Pctx，跟 XSRF token 同一份缓存。
@@ -212,8 +235,9 @@ func fetchAppTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, er
 	if m := snlm0eRe.FindSubmatch(body); m != nil {
 		e.token = string(m[1])
 	} else if cookie != "" {
-		// 带 cookie 却拿不到 token = cookie 已失效被当成匿名。匿名本就没这字段，不算错。
-		return xsrfEntry{}, fmt.Errorf("no SNlM0e in page (cookie expired or not signed in)")
+		// Legacy requests need this token. Its absence alone does not establish
+		// that Cookie + SAPISIDHASH authentication for processSession is invalid.
+		return xsrfEntry{}, errMissingXSRFToken
 	}
 	if p := pushIDRe.FindSubmatch(body); p != nil {
 		e.pushID = string(p[1])

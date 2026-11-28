@@ -470,6 +470,7 @@ func streamGenerateWithFiles(prompt, latest string, mc ModelConfig, pending []pe
 func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pendingUpload,
 	onDelta, onReasoning func(string), exclude map[int64]bool) (*StreamResult, error) {
 	var files []fileRef
+	useWC := rtCfg().WebChannel
 
 	// 先挑号，再按它上次绑的出口挑代理 —— 同一个账号要尽量固定从同一个 IP 出去，
 	// 否则一个号在几十个出口之间跳，在 Google 眼里就是账号共享的特征。
@@ -557,7 +558,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		tried[acct.ID] = true
 		// 归属先记上：这一轮失败了也留痕，面板上看得出是哪个号在坏
 		cookieID, cookieLabel = acct.ID, accountDisplayName(acct)
-		tok, err := getXSRF(acct.Cookie, acct.AuthUser, proxyURL)
+		tok, err := getGenerationXSRF(acct.Cookie, acct.AuthUser, proxyURL, useWC)
 		if err == nil {
 			cookieStr, sapisid, xsrfToken = acct.Cookie, extractSAPISID(acct.Cookie), tok
 			authUser = acct.AuthUser
@@ -572,8 +573,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			}
 			break
 		}
-		// 取不到 SNlM0e 基本等于这个 cookie 已失效（页面把我们当匿名用户了）。
-		// 换号之前先给它一次机会：强制轮转一次再重取。
+		// A missing legacy token is tolerated for processSession. For other
+		// preflight failures, try rotating once before switching accounts.
 		//
 		// 轮转会换发 __Secure-1PSIDTS（约 30 分钟过期的那张票）并合并 *SIDCC。
 		// 只是票过期、持久身份还在的号，这一步能救回来；救不回来再换号。
@@ -582,7 +583,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			rotatedOnce[acct.ID] = true
 			if _, _, rerr := rotateAccount(*acct); rerr == nil {
 				if fresh := accountByID(acct.ID); fresh != nil {
-					if tok2, err2 := getXSRF(fresh.Cookie, fresh.AuthUser, proxyURL); err2 == nil {
+					if tok2, err2 := getGenerationXSRF(fresh.Cookie, fresh.AuthUser, proxyURL, useWC); err2 == nil {
 						logf("[cookie] 账号 #%d 轮转后恢复可用", acct.ID)
 						acct = fresh
 						cookieStr, sapisid, xsrfToken = fresh.Cookie, extractSAPISID(fresh.Cookie), tok2
@@ -853,7 +854,6 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	}
 
 	// 新协议（#43）：同一个 inner，只换传输层；返回的 raw 已包成老格式，下面的判断原样适用。
-	useWC := rtCfg().WebChannel
 	wcReq := wcRequest{
 		Inner: wcInnerWithoutPrompt(inner), Prompt: prompt,
 		HexID: mc.HexID, Mode: mc.Mode, Think: mc.thinkWire(),

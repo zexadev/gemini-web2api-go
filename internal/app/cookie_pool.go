@@ -637,13 +637,20 @@ type CookieCheck struct {
 
 // checkAccountCookie 判断一条 cookie 还有没有登录态。
 //
-// 判据是 /app 页面里有没有 SNlM0e：cookie 失效时 Gemini 不报错，只是把你当匿名
-// 用户，纯文本请求照样 200 —— 所以不能拿"请求成功"当有效性判据。这个页面没有
-// SNlM0e 就说明服务端没认这个登录态。
+// The /app token checks legacy authentication. In WebChannel mode a missing
+// SNlM0e is inconclusive: processSession uses Cookie + SAPISIDHASH instead.
 //
 // 只抓页面，不发对话，不消耗生成配额。
 func checkAccountCookie(a CookieAccount) CookieCheck {
 	t0 := time.Now()
+	if strings.TrimSpace(a.Cookie) == "" {
+		markAccountResult(a.ID, false, errEmptyAccountCookie.Error())
+		return CookieCheck{Detail: "未配置 Cookie，不能检测登录态"}
+	}
+	if rtCfg().WebChannel && extractSAPISID(a.Cookie) == "" {
+		markAccountResult(a.ID, false, errMissingAccountSAPISID.Error())
+		return CookieCheck{Detail: "Cookie 缺 SAPISID，无法为 processSession 生成授权头"}
+	}
 	picked, ok, err := acquireSlot(a.ProxyID)
 	if !ok {
 		return CookieCheck{Detail: "拿不到出口：" + err.Error()}
@@ -660,6 +667,10 @@ func checkAccountCookie(a CookieAccount) CookieCheck {
 	_, err = getXSRF(a.Cookie, a.AuthUser, proxyURL)
 	took := time.Since(t0).Milliseconds()
 	if err != nil {
+		if rtCfg().WebChannel && errors.Is(err, errMissingXSRFToken) {
+			return CookieCheck{Detail: "页面未提供旧接口 XSRF token；processSession 登录态需通过实际请求确认，本次检测不改变账号健康度",
+				ProxyName: name, TookMs: took}
+		}
 		// 断网、被拦这类不是 cookie 的错，不动健康度（也不算成功）
 		if xsrfErrBlamesCookie(err) {
 			markAccountResult(a.ID, false, err.Error())
@@ -802,6 +813,9 @@ func updateAccountCookie(id int64, cookie string) {
 func xsrfErrBlamesCookie(err error) bool {
 	if err == nil {
 		return false
+	}
+	if errors.Is(err, errEmptyAccountCookie) || errors.Is(err, errMissingAccountSAPISID) {
+		return true
 	}
 	if strings.Contains(err.Error(), "no SNlM0e") {
 		return true
