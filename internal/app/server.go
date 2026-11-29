@@ -503,7 +503,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	images, err := collectImages(messages, "")
+	images, err := collectResponsesImages(messages)
 	if err != nil {
 		writeJSON(w, 400, map[string]interface{}{"error": map[string]string{
 			"message": err.Error(), "type": "invalid_request_error"}})
@@ -614,14 +614,17 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 	var res *StreamResult
 	if rtCfg().MultiTurn && len(images) == 0 && modelCfg.Tool == 0 {
 		text, toolCalls, res, err = callGeminiConv(messages, modelCfg, tools, req["tool_choice"], onDelta, nil, conversationOptions{
-			requestScope: conversationRequestScope(r, getStr(req, "prompt_cache_key"), getStr(req, "user")), recoverToolReply: r.Context(),
+			requestScope:     conversationRequestScope(r, getStr(req, "prompt_cache_key"), getStr(req, "user")),
+			recoverToolReply: r.Context(),
+			responseID:       rid,
 		})
-	} else if modelCfg.Tool == 0 && len(images) == 0 && toolReplyHasFunction(tools, req["tool_choice"]) {
+	} else if modelCfg.Tool == 0 && toolReplyHasFunction(tools, req["tool_choice"]) {
 		// Single-turn generation owns its prompt budget and can upload context
 		// as an attachment. Do not impose the inline conversation limit here.
-		text, toolCalls, res, err = generateToolReply(r.Context(), prompt, messages, tools, req["tool_choice"], onDelta, toolReplyOptions{recoverMalformed: true},
+		text, toolCalls, res, err = generateToolReply(r.Context(), prompt, messages, tools, req["tool_choice"], onDelta,
+			toolReplyOptions{recoverMalformed: true, responseID: rid, route: "single_turn"},
 			func(p string, delta func(string), _ bool) (*StreamResult, error) {
-				return streamGenerateWithFiles(p, latest, modelCfg, nil, delta, nil)
+				return streamGenerateWithFiles(p, latest, modelCfg, images, delta, nil)
 			})
 	} else {
 		text, toolCalls, res, err = callGemini(prompt, latest, modelCfg, tools, images, onDelta, nil)
@@ -634,6 +637,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 			status = 429
 		}
 		recordRequest("responses", modelName, prompt, "", res, status, err.Error(), stream)
+		_, emptyResponse := err.(*upstreamEmptyResponseError)
 		if stream {
 			errObj := map[string]string{"message": err.Error()}
 			if downgraded {
@@ -644,6 +648,9 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 			}
 			if _, ok := err.(*ToolProtocolError); ok {
 				errObj["code"] = "tool_protocol_error"
+			}
+			if emptyResponse {
+				errObj["code"] = upstreamEmptyResponseCode
 			}
 			writeEvent("response.failed", map[string]interface{}{
 				"type": "response.failed",
@@ -680,6 +687,12 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 		if _, ok := err.(*ToolProtocolError); ok {
 			writeJSON(w, 502, map[string]interface{}{"error": map[string]string{
 				"message": err.Error(), "type": "upstream_protocol_error", "code": "tool_protocol_error",
+			}})
+			return
+		}
+		if emptyResponse {
+			writeJSON(w, 502, map[string]interface{}{"error": map[string]string{
+				"message": err.Error(), "type": "upstream_error", "code": upstreamEmptyResponseCode,
 			}})
 			return
 		}

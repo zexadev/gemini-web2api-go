@@ -31,6 +31,7 @@ type convState struct {
 	authuser              int // 登录号的账号序号（/u/N）；整条会话不变，匿名为 0
 	proxyID               int64
 	proxyURL              string
+	requireSameEgress     bool // A recovery continuation must never change the upstream conversation's egress.
 	updated               time.Time
 }
 
@@ -246,6 +247,8 @@ func conversationXSRF(conv *convState, proxy Proxy, fetch func(string, int, stri
 // streamGenerateConv 发一路会话的一轮。turn==0 是首轮（建会话），>0 是续接（只发新消息）。
 // 整条会话绑定同一个账号和出口。成功后回填 conv 的
 // cid/rid/rcid/tok26 和 turn+1，供下一轮续接。
+var errCorrectionEgressChanged = errors.New("upstream correction could not use the existing egress")
+
 func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 	onDelta, onReasoning func(string)) (*StreamResult, error) {
 	p, slotOK, slotErr := acquireSlot(conv.proxyID)
@@ -253,6 +256,9 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 		return &StreamResult{}, slotErr
 	}
 	defer releaseSlot(p.ID)
+	if conv.requireSameEgress && (p.ID != conv.proxyID || p.URL != conv.proxyURL) {
+		return nil, errCorrectionEgressChanged
+	}
 	proxyURL := p.URL
 	pickedOK := p.ID > 0
 
@@ -497,6 +503,9 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 			ProxyID:          p.ID,
 			ProxyName:        p.Name,
 			AccountID:        conv.accountID,
+			ConvCID:          cid,
+			ConvRID:          rid,
+			ConvRCID:         rcid,
 			TTFBMs:           ttfb,
 			TotalMs:          time.Since(t0).Milliseconds(),
 		}, nil
@@ -520,6 +529,10 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
 	scope := convScopeKey(mc, tools, toolChoice, opt.requestScope)
 	conv, prefixLen := convTake(convPrefixKeys(messages, scope, opt.normalizeToolIDs))
 	fresh := conv == nil
+	previousCID, previousRID := "", ""
+	if !fresh {
+		previousCID, previousRID = conv.cid, conv.rid
+	}
 
 	var prompt string
 	latest := latestUserMessage(messages)
@@ -543,6 +556,7 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
 			// upstream history and native tool state before sending full history.
 			copy := *conv
 			copy.cid, copy.rid, copy.rcid, copy.tok26, copy.turn = "", "", "", "", 0
+			copy.latest = latest
 			conv = &copy
 		}
 		exclude := map[int64]bool{}
@@ -589,10 +603,34 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
 	var res *StreamResult
 	var err error
 	if opt.recoverToolReply != nil && toolReplyHasFunction(tools, toolChoice) {
+		route := "conversation_fresh"
+		if !fresh {
+			route = "conversation_continued"
+		}
 		replyOpts := toolReplyOptions{
 			inlineOnly:        true,
 			initialAttachment: fresh,
 			recoverMalformed:  true,
+			responseID:        opt.responseID,
+			route:             route,
+			canAttachRetry:    func() bool { return conv.isLogin && conv.cookie != "" },
+			continueEmpty: func(correction string, rejected *StreamResult) (*StreamResult, error) {
+				if rejected.ConvCID == "" || rejected.ConvRID == "" || rejected.ConvRID == previousRID ||
+					rejected.ConvCID != conv.cid || rejected.ConvRID != conv.rid ||
+					(!fresh && rejected.ConvCID != previousCID) ||
+					(conv.isLogin && (rejected.ConvRCID == "" || rejected.ConvRCID != conv.rcid)) ||
+					rejected.AccountID != conv.accountID || rejected.ProxyID != conv.proxyID {
+					return nil, nil
+				}
+				conv.requireSameEgress = true
+				res, err := runConversationTurn(correction, mc, conv, nil, nil)
+				conv.requireSameEgress = false
+				if errors.Is(err, errCorrectionEgressChanged) {
+					return nil, nil
+				}
+				logf("[responses] regenerated empty response response_id=%s route=%s history=continued", opt.responseID, route)
+				return res, err
+			},
 			continueCorrection: func(correction string) (*StreamResult, error) {
 				if conv.cid == "" || conv.rid == "" {
 					return nil, nil

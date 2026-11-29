@@ -116,7 +116,7 @@ func buildPrompt(messages []map[string]interface{}, tools []map[string]interface
 				parts = append(parts, "[Assistant]: "+content)
 			}
 		case "tool":
-			parts = append(parts, formatToolResult(getStr(msg, "name"), content))
+			parts = append(parts, formatToolResult(getStr(msg, "name"), content, hasToolResultError(msg)))
 		default:
 			if content != "" {
 				parts = append(parts, content)
@@ -288,10 +288,13 @@ var exitCodeRe = regexp.MustCompile(`(?i)exit(?:ed with|\s*code)?\s*(?:code\s*)?
 //
 // 只加终止指令（提醒里那句 "Know when to STOP"）实测没用（26→27 命令），要配合
 // 这个清爽信号一起才压得住循环。
-func formatToolResult(name, raw string) string {
+func formatToolResult(name, raw string, failed bool) string {
 	label := "Tool result"
 	if name != "" {
 		label = "Tool result for " + name
+	}
+	if failed {
+		return fmt.Sprintf("[%s (failed)]: %s", label, raw)
 	}
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

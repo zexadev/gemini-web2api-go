@@ -40,8 +40,14 @@ type pendingUpload struct {
 // 图片来源支持 data URL 和 http(s) 链接，后者会下载下来再传 —— 直接把链接给上游
 // 是不行的，它只认自己存储里的附件。
 func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendingUpload, error) {
+	return collectMessageMedia(messages, func(source string, index int) (pendingUpload, error) {
+		return materializeImage(source, proxyURL, index)
+	}, nil)
+}
+
+func collectMessageMedia(messages []map[string]interface{}, materialize func(source string, index int) (pendingUpload, error), onMedia func(messageIndex int, filename string)) ([]pendingUpload, error) {
 	var out []pendingUpload
-	for _, m := range messages {
+	for messageIndex, m := range messages {
 		parts, ok := m["content"].([]interface{})
 		if !ok {
 			continue
@@ -75,11 +81,14 @@ func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendin
 			if strings.TrimSpace(src) == "" {
 				continue
 			}
-			img, err := materializeImage(src, proxyURL, len(out)+1)
+			img, err := materialize(src, len(out)+1)
 			if err != nil {
 				return nil, err
 			}
 			out = append(out, img)
+			if onMedia != nil {
+				onMedia(messageIndex, img.Name)
+			}
 		}
 	}
 	return out, nil
@@ -187,6 +196,7 @@ func fetchImage(src, proxyURL string, idx int) (pendingUpload, error) {
 // newMediaUpload 按 mime 决定这是图片还是视频：
 //   - video/* → 附件类型位 2（跟抓包一致：文件元组 [路径,2,null,"video/mp4"]），上限 maxVideoBytes；
 //   - 其余当图片 → 类型位 1，上限 maxImageBytes。
+//
 // 类型位 1/2 是服务端认媒体种类的开关，填错模型就按错的类型解析附件。
 func newMediaUpload(data []byte, mime string, idx int) (pendingUpload, error) {
 	if len(data) == 0 {

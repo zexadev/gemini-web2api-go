@@ -1488,23 +1488,66 @@ func hasContentFrame(raw string) bool {
 // extractResponseText parses StreamGenerate's wrb.fr stream and returns the
 // last non-empty text chunk (matches Python extract_response_text behavior).
 func extractResponseText(raw string) string {
-	var texts []string
+	return cleanFinalResponseText(lastRenderedResponseText(raw))
+}
+
+func lastRenderedResponseText(raw string) string {
+	var last string
 	for _, line := range strings.Split(raw, "\n") {
-		texts = append(texts, renderedTextsInLine(line, true)...)
-	}
-	for i := len(texts) - 1; i >= 0; i-- {
-		if strings.TrimSpace(texts[i]) != "" {
-			cleaned := cleanGeminiText(texts[i])
-			if cleaned == "" {
-				// 整条回复都是代码执行产物（问数学/算式时模型直接跑代码），清洗后被剥空。
-				// 别返回空——那样 callGemini 会当"无内容帧"报 502，用户看到的是调用失败。
-				// 回退：只把 ?code_reference/stdout 标记去掉、保留代码和结果，当普通代码块给。
-				cleaned = strings.TrimSpace(codeMarkerRe.ReplaceAllString(texts[i], "```$1"))
+		for _, text := range renderedTextsInLine(line, true) {
+			if strings.TrimSpace(text) != "" {
+				last = text
 			}
-			return cleaned
 		}
 	}
-	return ""
+	return last
+}
+
+func cleanFinalResponseText(text string) string {
+	if text == "" {
+		return ""
+	}
+	cleaned := cleanGeminiText(text)
+	if cleaned == "" {
+		// 整条回复都是代码执行产物（问数学/算式时模型直接跑代码），清洗后被剥空。
+		// 别返回空——那样 callGemini 会当"无内容帧"报 502，用户看到的是调用失败。
+		// 回退：只把 ?code_reference/stdout 标记去掉、保留代码和结果，当普通代码块给。
+		cleaned = strings.TrimSpace(codeMarkerRe.ReplaceAllString(text, "```$1"))
+	}
+	return cleaned
+}
+
+type responseFrameDiagnostics struct {
+	RawBytes          int
+	TextFrames        int
+	ReasoningFrames   int
+	RawTextBytes      int
+	RenderedTextBytes int
+	VisibleTextBytes  int
+}
+
+// inspectResponseFrames measures frames recognized by the existing parsers.
+// Text lengths refer to the last nonblank candidate at each processing stage.
+func inspectResponseFrames(raw string) responseFrameDiagnostics {
+	diagnostics := responseFrameDiagnostics{RawBytes: len(raw)}
+	for _, line := range strings.Split(raw, "\n") {
+		texts := textsInLine(line)
+		if len(texts) > 0 {
+			diagnostics.TextFrames++
+		}
+		for _, text := range texts {
+			if strings.TrimSpace(text) != "" {
+				diagnostics.RawTextBytes = len(text)
+			}
+		}
+		if reasoningInLine(line) != "" {
+			diagnostics.ReasoningFrames++
+		}
+	}
+	rendered := lastRenderedResponseText(raw)
+	diagnostics.RenderedTextBytes = len(rendered)
+	diagnostics.VisibleTextBytes = len(cleanFinalResponseText(rendered))
+	return diagnostics
 }
 
 var codeArtifactRe = regexp.MustCompile("(?s)```(?:python|javascript|text)\\?code_(?:reference|stdout)&code_event_index=\\d+\\n.*?```\\n?")

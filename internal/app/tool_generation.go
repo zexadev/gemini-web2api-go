@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 // A correction asks the model to inspect the same client constraints; it neither
@@ -22,6 +23,11 @@ const toolFormatCorrection = "[Tool format correction]: The external Agent could
 	"Escape newlines, quotes and backslashes in JSON strings, and close both the JSON object and the fence. " +
 	"Prefer a smaller valid step if the chosen tool supports it. Respect the existing client constraints and tool results."
 
+const emptyToolReplyCorrection = "[Response correction]: The previous generation produced no usable reply for the external Agent. " +
+	"Continue from the latest client request and the tool results already in the conversation. " +
+	"Return a final text answer when appropriate, or a complete tool_call block if the existing instructions require a tool. " +
+	"Do not repeat completed calls. Preserve the client's tool choice and permission constraints."
+
 type toolReplySource func(prompt string, onDelta func(string), retry bool) (*StreamResult, error)
 
 type toolReplyOptions struct {
@@ -29,6 +35,10 @@ type toolReplyOptions struct {
 	initialAttachment  bool
 	recoverMalformed   bool
 	continueCorrection func(string) (*StreamResult, error) // nil result and error mean no usable head.
+	responseID         string
+	route              string
+	continueEmpty      func(string, *StreamResult) (*StreamResult, error)
+	canAttachRetry     func() bool
 }
 
 const toolTranscriptHeader = "[External Agent transcript serialization]: You are writing the next response record for a separate Agent host. " +
@@ -56,11 +66,21 @@ func (*ToolProtocolError) Error() string {
 		"no external tool quota or permission denial was verified"
 }
 
+type upstreamEmptyResponseError struct {
+	rawBytes int
+}
+
+const upstreamEmptyResponseCode = "upstream_empty_response"
+
+func (e *upstreamEmptyResponseError) Error() string {
+	return fmt.Sprintf("upstream returned no content frame or parseable tool call (raw %d bytes)", e.rawBytes)
+}
+
 // generateToolReply allows one correction before publishing a candidate.
 func generateToolReply(ctx context.Context, prompt string, messages []map[string]interface{}, tools []map[string]interface{}, choice interface{},
 	onDelta func(string), opt toolReplyOptions, generate toolReplySource) (string, []ToolCall, *StreamResult, error) {
 	var gate *toolRecoveryGate
-	mode := toolReplyRecoveryMode(messages, tools, choice)
+	mode, canRetryEmpty := toolReplyRecoveryEligibility(messages, tools, choice)
 	if mode != toolRecoveryDisabled {
 		wrapped := toolTranscriptPrompt(prompt)
 		if budget := rtCfg().MaxPromptBytes; opt.inlineOnly && !opt.initialAttachment && budget > 0 && len(wrapped) > budget {
@@ -74,7 +94,7 @@ func generateToolReply(ctx context.Context, prompt string, messages []map[string
 		}
 	}
 	switch {
-	case opt.recoverMalformed || mode == toolRecoveryAfterResults:
+	case opt.recoverMalformed || opt.responseID != "" || mode == toolRecoveryAfterResults:
 		// A malformed fence or a late capability claim can follow prose.
 		// The handler keeps SSE alive while StreamResult holds the candidate.
 		onDelta = nil
@@ -99,7 +119,12 @@ func generateToolReply(ctx context.Context, prompt string, messages []map[string
 		return "", nil, res, err
 	}
 	emitted := gate != nil && gate.Released()
-	if malformed || mode.shouldRecover(text, calls, emitted) {
+	empty := err == nil && text == "" && len(calls) == 0
+	retryEmpty := empty && opt.responseID != "" && canRetryEmpty && !emitted && res.Emitted == ""
+	if empty {
+		logEmptyToolReply(opt, res, 1, retryEmpty)
+	}
+	if malformed || mode.shouldRecover(text, calls, emitted) || retryEmpty {
 		if err := ctx.Err(); err != nil {
 			return "", nil, res, err
 		}
@@ -107,30 +132,104 @@ func generateToolReply(ctx context.Context, prompt string, messages []map[string
 			gate.Discard()
 		}
 		rejected := res
-		res, err = retryToolReply(messages, tools, choice, opt, generate, onDelta, malformed, rejected)
+		if retryEmpty {
+			res, err = retryEmptyToolReply(ctx, messages, tools, choice, opt, generate, rejected)
+		} else {
+			res, err = retryToolReply(messages, tools, choice, opt, generate, onDelta, malformed, rejected)
+		}
+		if res == nil {
+			res = rejected
+		} else if res != rejected {
+			res.TotalMs += rejected.TotalMs
+			if res.TTFBMs > 0 {
+				res.TTFBMs += rejected.TotalMs
+			}
+		}
 		if err != nil {
 			return "", nil, res, err
 		}
-		res.TotalMs += rejected.TotalMs
-		res.TTFBMs += rejected.TotalMs
 		text, calls, err = parse(res)
 		if err != nil {
 			return "", nil, res, err
 		}
+		if text == "" && len(calls) == 0 {
+			logEmptyToolReply(opt, res, 2, false)
+		}
 		if malformed && !validToolFormatCorrection(messages, tools, choice, calls) {
 			return "", nil, res, &ToolCallParseError{}
 		}
-		if mode.shouldRecover(text, calls, gate != nil && gate.Released()) || (mode == toolRecoveryAfterResults && repeatsCompletedTool(messages, calls)) {
+		invalidEmptyCorrection := retryEmpty && (text != "" || len(calls) > 0) && !validEmptyToolReply(messages, tools, choice, text, calls)
+		if invalidEmptyCorrection || mode.shouldRecover(text, calls, gate != nil && gate.Released()) ||
+			(mode == toolRecoveryAfterResults && repeatsCompletedTool(messages, calls)) {
 			return "", nil, res, &ToolProtocolError{}
 		}
 	}
 	if text == "" && len(calls) == 0 {
-		return "", nil, res, fmt.Errorf("upstream returned no content frame or parseable tool call (raw %d bytes)", len(res.Raw))
+		return "", nil, res, &upstreamEmptyResponseError{rawBytes: len(res.Raw)}
 	}
 	if gate != nil {
 		gate.Flush()
 	}
 	return text, calls, res, nil
+}
+
+func logEmptyToolReply(opt toolReplyOptions, res *StreamResult, candidate int, recoveryEligible bool) {
+	if opt.responseID == "" || !rtCfg().LogRequests {
+		return
+	}
+	frames := inspectResponseFrames(res.Raw)
+	logf("[responses] empty candidate response_id=%s route=%s candidate=%d recovery_eligible=%t raw_bytes=%d text_frames=%d reasoning_frames=%d raw_text_bytes=%d rendered_text_bytes=%d visible_text_bytes=%d",
+		opt.responseID, opt.route, candidate, recoveryEligible, frames.RawBytes, frames.TextFrames, frames.ReasoningFrames,
+		frames.RawTextBytes, frames.RenderedTextBytes, frames.VisibleTextBytes)
+}
+
+func retryEmptyToolReply(ctx context.Context, messages, tools []map[string]interface{}, choice interface{}, opt toolReplyOptions,
+	generate toolReplySource, rejected *StreamResult) (*StreamResult, error) {
+	correction := emptyToolReplyCorrection + " " + toolChoiceInstruction(choice)
+	budget := rtCfg().MaxPromptBytes
+	if opt.continueEmpty != nil && (budget <= 0 || len(correction) <= budget) {
+		if res, err := opt.continueEmpty(correction, rejected); res != nil || err != nil {
+			return res, err
+		}
+	}
+
+	prompt, _ := messagesToPrompt(messages, tools, choice)
+	prompt = toolTranscriptPrompt(prompt) + "\n\n" + correction
+	if err := ctx.Err(); err != nil {
+		return rejected, err
+	}
+	if opt.inlineOnly && budget > 0 && len(prompt) > budget && (opt.canAttachRetry == nil || !opt.canAttachRetry()) {
+		logf("[responses] skipped empty recovery response_id=%s route=%s reason=prompt_budget", opt.responseID, opt.route)
+		return rejected, &upstreamEmptyResponseError{rawBytes: len(rejected.Raw)}
+	}
+	logf("[responses] regenerating empty response response_id=%s route=%s history=full", opt.responseID, opt.route)
+	return generate(prompt, nil, true)
+}
+
+func validEmptyToolReply(messages, tools []map[string]interface{}, choice interface{}, text string, calls []ToolCall) bool {
+	mode, _ := parseToolChoice(choice)
+	if mode == "required" && strings.TrimSpace(text) != "" {
+		return false
+	}
+	var functions []map[string]interface{}
+	for _, tool := range tools {
+		if getStr(tool, "type") == "function" {
+			functions = append(functions, tool)
+		}
+	}
+	if !validToolFormatCorrection(messages, functions, choice, calls) {
+		return false
+	}
+	seen := make(map[ToolCallFunction]bool)
+	for _, call := range calls {
+		fn := call.Function
+		fn.Arguments = canonicalToolArguments(fn.Arguments)
+		if seen[fn] {
+			return false
+		}
+		seen[fn] = true
+	}
+	return true
 }
 
 func retryToolReply(messages, tools []map[string]interface{}, choice interface{}, opt toolReplyOptions,

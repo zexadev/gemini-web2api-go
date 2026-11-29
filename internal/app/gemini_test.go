@@ -97,6 +97,58 @@ func TestEmptyFrameDetection(t *testing.T) {
 	}
 }
 
+func reasoningOnlyResponse(t *testing.T) string {
+	t.Helper()
+	part := make([]interface{}, 38)
+	part[37] = []interface{}{[]interface{}{"reasoning without a final reply"}}
+	inner, err := json.Marshal([]interface{}{nil, nil, nil, nil, []interface{}{part}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reasoning, err := json.Marshal([]interface{}{[]interface{}{"wrb.fr", nil, string(inner)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(reasoning)
+}
+
+func TestInspectResponseFrames(t *testing.T) {
+	reasoning := reasoningOnlyResponse(t)
+	placeholder := imageGenPlaceholderPrefix + "0_480"
+	code := "```python?code_reference&code_event_index=1\nprint(2)\n```"
+	for _, tt := range []struct {
+		name, raw, visibleText      string
+		textFrames, reasoningFrames int
+		rawText, renderedText       string
+	}{
+		{name: "terminal metadata", raw: rejectedRaw},
+		{name: "reasoning only", raw: reasoning, reasoningFrames: 1},
+		{name: "whitespace only", raw: conversationTestRaw(t, " \t\n"), textFrames: 1},
+		{name: "stripped placeholder", raw: conversationTestRaw(t, placeholder), textFrames: 1, rawText: placeholder},
+		{name: "code artifact fallback", raw: conversationTestRaw(t, code), textFrames: 1,
+			rawText: code, renderedText: code, visibleText: "```python\nprint(2)\n```"},
+		{name: "latest nonblank rendered text", raw: okRaw + reasoning + "\n" + conversationTestRaw(t, " 答案 ") + "\n" + conversationTestRaw(t, placeholder),
+			textFrames: 3, reasoningFrames: 1, rawText: placeholder, renderedText: " 答案 ", visibleText: "答案"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			want := responseFrameDiagnostics{
+				RawBytes:          len(tt.raw),
+				TextFrames:        tt.textFrames,
+				ReasoningFrames:   tt.reasoningFrames,
+				RawTextBytes:      len(tt.rawText),
+				RenderedTextBytes: len(tt.renderedText),
+				VisibleTextBytes:  len(tt.visibleText),
+			}
+			if got := inspectResponseFrames(tt.raw); got != want {
+				t.Errorf("diagnostics = %+v, want %+v", got, want)
+			}
+			if got := extractResponseText(tt.raw); got != tt.visibleText {
+				t.Errorf("text = %q, want %q", got, tt.visibleText)
+			}
+		})
+	}
+}
+
 // usage 必须跟 requests 表口径一致（都走 tiktoken），不能退回 chars/4。
 func TestUsageUsesTokenizer(t *testing.T) {
 	initTokenizer()

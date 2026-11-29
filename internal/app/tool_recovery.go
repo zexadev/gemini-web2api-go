@@ -62,35 +62,49 @@ func toolReplyHasFunction(tools []map[string]interface{}, choice interface{}) bo
 }
 
 func toolReplyRecoveryMode(messages []map[string]interface{}, tools []map[string]interface{}, choice interface{}) toolRecoveryMode {
+	mode, _ := toolReplyRecoveryEligibility(messages, tools, choice)
+	return mode
+}
+
+func toolReplyRecoveryEligibility(messages []map[string]interface{}, tools []map[string]interface{}, choice interface{}) (toolRecoveryMode, bool) {
 	if !toolReplyHasFunction(tools, choice) {
-		return toolRecoveryDisabled
+		return toolRecoveryDisabled, false
 	}
 	// Responses clients may send only result text, with no structured status.
 	// Preserve real refusals and uncertain call/result associations. Completed
 	// pairs without error evidence may still be followed by a model-side claim.
 	pending := make(map[string]string)
 	resultMode := toolRecoveryOpening
+	var hadToolError, batchHadToolError, hadToolRestriction bool
 	for _, message := range messages {
 		role := getStr(message, "role")
 		content := contentToString(message["content"])
 		switch role {
 		case "assistant":
-			for _, call := range conversationToolCalls(message["tool_calls"]) {
+			calls := conversationToolCalls(message["tool_calls"])
+			if len(calls) > 0 && len(pending) == 0 {
+				batchHadToolError = false
+			}
+			for _, call := range calls {
 				if call.ID == "" || call.Function.Name == "" || pending[call.ID] != "" {
-					return toolRecoveryDisabled
+					return toolRecoveryDisabled, false
 				}
 				pending[call.ID] = call.Function.Name
 			}
 		case "tool":
 			id, name := getStr(message, "tool_call_id"), getStr(message, "name")
-			if pending[id] == "" || (name != "" && name != pending[id]) || hasToolResultError(message) || toolResultMayBeDenied(content) {
-				return toolRecoveryDisabled
+			if pending[id] == "" || (name != "" && name != pending[id]) {
+				return toolRecoveryDisabled, false
+			}
+			hadToolRestriction = hadToolRestriction || toolResultHasRestriction(message, content)
+			if hasToolResultError(message) || toolResultMayBeDenied(content) {
+				hadToolError, batchHadToolError = true, true
 			}
 			delete(pending, id)
 			resultMode = toolRecoveryAfterResults
 		default:
 			if getStr(message, "type") == "function_call_output" || explicitClientToolRestriction.MatchString(content) {
-				return toolRecoveryDisabled
+				return toolRecoveryDisabled, false
 			}
 			if role == "user" {
 				resultMode = toolRecoveryOpening
@@ -98,9 +112,14 @@ func toolReplyRecoveryMode(messages []map[string]interface{}, tools []map[string
 		}
 	}
 	if len(pending) != 0 {
-		return toolRecoveryDisabled
+		return toolRecoveryDisabled, false
 	}
-	return resultMode
+	if hadToolError {
+		// A later successful batch permits regenerating a missing reply. Keep
+		// the stricter rule when interpreting a denial the model actually gave.
+		resultMode = toolRecoveryDisabled
+	}
+	return resultMode, !batchHadToolError && !hadToolRestriction
 }
 
 // Reject exact repeats of calls already answered in this user turn when a
@@ -114,6 +133,11 @@ func repeatsCompletedTool(messages []map[string]interface{}, calls []ToolCall) b
 	for _, message := range messages {
 		switch getStr(message, "role") {
 		case "user":
+			// Pi serializes mid-turn system reminders as user messages.
+			content := strings.TrimSpace(contentToString(message["content"]))
+			if strings.HasPrefix(content, "<system-reminder>\n") && strings.HasSuffix(content, "\n</system-reminder>") {
+				continue
+			}
 			clear(pending)
 			seen = seen[:0]
 		case "assistant":
@@ -155,6 +179,14 @@ func toolResultMayBeDenied(content string) bool {
 		}
 	}
 	return false
+}
+
+func toolResultHasRestriction(result map[string]interface{}, content string) bool {
+	switch strings.ToLower(getStr(result, "status")) {
+	case "denied", "blocked", "cancelled", "canceled":
+		return true
+	}
+	return explicitClientToolRestriction.MatchString(content) || toolResultRestriction.MatchString(content)
 }
 
 func hasToolResultError(result map[string]interface{}) bool {
@@ -278,6 +310,7 @@ func recoverySentenceComplete(text string) bool {
 
 var recoveryToolSubject = regexp.MustCompile(`(?i)工具|搜索|检索|联网|浏览|\btools?\b|\bsearch\b|\bbrows\w*\b|\binternet\b|\bnetwork\b`)
 var toolResultErrorPrefix = regexp.MustCompile(`(?i)^(?:error\b|failed\b|permission denied\b|access denied\b|approval required\b|denied\b|rate.limit(?:ed| exceeded)\b|quota exceeded\b|tool[_ -](?:not[_ -]started|call[_ -]limit)\b|run_code exceeded its limit\b|错误[:：]|权限不足|拒绝执行|工具调用.{0,10}(?:超限|已达上限))`)
+var toolResultRestriction = regexp.MustCompile(`(?i)\b(?:(?:permission|access|authorization|approval)[ _-]+(?:denied|required|rejected)|(?:user|host|client) (?:denied|rejected|cancell?ed)|quota[ _-]+(?:exceeded|exhausted)|rate[ _-]+limit(?:ed| exceeded)|tool[ _-]+call[ _-]+limit|run_code exceeded its limit)\b|权限不足|拒绝执行|工具调用.{0,10}(?:超限|已达上限)`)
 var explicitClientToolRestriction = regexp.MustCompile(`(?i)\b(?:tool|search)[ _-]*(?:call[ _-]*)?(?:budget|quota|limit)[^\n。]{0,16}[:=]\s*0\b|\b(?:do not|never) (?:use|call|invoke) (?:any |the )?(?:tools?|search|browsing)\b|(?:工具|搜索|联网)[^\n。]{0,12}(?:预算|额度|剩余次数)\s*[:：=]\s*0\b|(?:禁止|不要)(?:调用|使用|进行)?(?:任何|外部)?(?:工具|联网|搜索)`)
 var recoveryClaimNegation = regexp.MustCompile(`(?i)(?:未|没有|尚未|并未).{0,2}(?:耗尽|用尽|用完|达到上限|达上限)|并非|不代表|误报|\bnot (?:exhausted|depleted|unavailable|disabled)\b`)
 var toolBudgetExhaustion = regexp.MustCompile(`(?i)(?:额度|配额|次数|限额|预算|调用).{0,24}(?:耗尽|用尽|用完|不足|已达(?:到)?上限|达到上限|触及上限|为零|为\s*0)|(?:剩余|还剩).{0,12}(?:\b0\b|零)|(?:\b0\b|零).{0,8}(?:次|剩余)|\b(?:exhausted|depleted|no .{0,20}remaining)\b|\b(?:reached|hit|exceeded) .{0,40}\blimit\b`)

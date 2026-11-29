@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // responsesToMessages normalizes output items replayed through Responses input
@@ -98,21 +99,7 @@ func responsesToMessages(req map[string]interface{}) []map[string]interface{} {
 			if name == "" && id != "" {
 				name = callNames[id]
 			}
-			content := contentToString(item["output"])
-			if content == "" && item["output"] != nil {
-				if _, text := item["output"].(string); !text {
-					if encoded, err := json.Marshal(item["output"]); err == nil {
-						content = string(encoded)
-					}
-				}
-			}
-			message := map[string]interface{}{
-				"role": "tool", "tool_call_id": id, "name": name, "content": content,
-			}
-			if hasToolResultError(item) {
-				message["is_error"] = true
-			}
-			messages = append(messages, message)
+			messages = append(messages, responsesToolResult(item, id, name))
 			continue
 		case "", "message":
 			// Ordinary input and replayed assistant message items are handled below.
@@ -148,6 +135,79 @@ func responsesToMessages(req map[string]interface{}) []map[string]interface{} {
 		messages = append(messages, map[string]interface{}{"role": role, "content": contentToString(item["content"])})
 	}
 	return messages
+}
+
+func responsesToolResult(item map[string]interface{}, id, name string) map[string]interface{} {
+	content := responsesToolOutput(item["output"])
+	message := map[string]interface{}{
+		"role": "tool", "tool_call_id": id, "name": name, "content": content,
+	}
+	if hasToolResultError(item) {
+		message["is_error"] = true
+		if status := getStr(item, "status"); status != "" {
+			message["status"] = status
+		}
+	}
+	if text := strings.TrimSpace(contentToString(content)); strings.HasPrefix(text, "{") {
+		var result map[string]interface{}
+		if json.Unmarshal([]byte(text), &result) == nil && hasToolResultError(result) {
+			message["is_error"] = true
+			if status := getStr(result, "status"); status != "" && (getStr(message, "status") == "" || toolResultHasRestriction(result, "")) {
+				message["status"] = status
+			}
+		}
+	}
+	return message
+}
+
+// Keep media parts in tool results available to the shared input validators
+// and collector. Text-only results keep their existing representation.
+func responsesToolOutput(content interface{}) interface{} {
+	if parts, ok := content.([]interface{}); ok {
+		for _, rawPart := range parts {
+			part, _ := rawPart.(map[string]interface{})
+			switch getStr(part, "type") {
+			case "input_image", "image_url", "input_video", "video_url", "input_audio":
+				return parts
+			}
+		}
+	}
+	text := contentToString(content)
+	if text == "" && content != nil {
+		if _, isText := content.(string); !isText {
+			if encoded, err := json.Marshal(content); err == nil {
+				return string(encoded)
+			}
+		}
+	}
+	return text
+}
+
+// Gemini receives one flat attachment list. Put the generated filenames in the
+// originating tool result so the prompt can link each attachment to its call.
+func collectResponsesImages(messages []map[string]interface{}) ([]pendingUpload, error) {
+	toolAttachments := make(map[int][]string)
+	media, err := collectMessageMedia(messages, func(source string, index int) (pendingUpload, error) {
+		if !strings.HasPrefix(source, "data:") {
+			return pendingUpload{}, fmt.Errorf("tool result attachment %d: expected an inline data: URL", index)
+		}
+		return decodeDataURL(source, index)
+	}, func(index int, filename string) {
+		if getStr(messages[index], "role") == "tool" {
+			toolAttachments[index] = append(toolAttachments[index], filename)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	for index, filenames := range toolAttachments {
+		message := messages[index]
+		parts, _ := message["content"].([]interface{})
+		message["content"] = append(parts, map[string]interface{}{
+			"type": "input_text", "text": "Attachments from this tool result: " + strings.Join(filenames, ", "),
+		})
+	}
+	return media, nil
 }
 
 func responsesCallID(item map[string]interface{}) string {

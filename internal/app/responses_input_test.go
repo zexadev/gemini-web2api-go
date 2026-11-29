@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http/httptest"
 	"reflect"
@@ -109,6 +110,99 @@ func TestResponsesInputStringAndExplicitToolName(t *testing.T) {
 	messages = responseInputFixture(t, `{"input":[{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","name":"explicit_name","output":"ok"}]}`)
 	if len(messages) != 2 || getStr(messages[1], "name") != "explicit_name" {
 		t.Fatalf("explicit tool result name should be preserved: %#v", messages)
+	}
+}
+
+func TestResponsesInputPreservesToolResultAttachments(t *testing.T) {
+	const webp = "UklGRhwAAABXRUJQVlA4TA8AAAAvAUAAAAfQ/4j+ByKi/wEA" // 2×2 green WebP
+	const dataURL = "data:image/webp;base64," + webp
+	messages := responseInputFixture(t, `{"input":[
+		{"role":"user","content":[{"type":"input_text","text":"Reference"}]},
+		{"type":"function_call","call_id":"call_1","name":"screenshot","arguments":"{}"},
+		{"type":"function_call","call_id":"call_2","name":"screenshot","arguments":"{}"},
+		{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_text","text":"Captured window"},{"type":"input_image","detail":"auto","image_url":"`+dataURL+`"}]},
+		{"type":"function_call_output","call_id":"call_2","name":"second_screenshot","output":[{"type":"input_image","image_url":"`+dataURL+`"}]},
+		{"type":"function_call_output","call_id":"call_3","output":{"status":"complete","count":3}}
+	]}`)
+	if len(messages) != 5 {
+		t.Fatalf("normalized %d messages, want 5", len(messages))
+	}
+	for i, want := range []struct{ id, name string }{{"call_1", "screenshot"}, {"call_2", "second_screenshot"}} {
+		message := messages[i+2]
+		if getStr(message, "tool_call_id") != want.id || getStr(message, "name") != want.name || getStr(message, "role") != "tool" {
+			t.Errorf("tool result %d lost its association: %#v", i, message)
+		}
+	}
+	if got := getStr(messages[4], "content"); got != `{"count":3,"status":"complete"}` {
+		t.Errorf("legacy JSON tool result = %q", got)
+	}
+
+	media, err := collectResponsesImages(messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(media) != 2 {
+		t.Fatalf("collected %d images, want 2", len(media))
+	}
+	for i, name := range []string{"image1.webp", "image2.webp"} {
+		upload := media[i]
+		if upload.Name != name || upload.Mime != "image/webp" || upload.Kind != 1 || base64.StdEncoding.EncodeToString(upload.Data) != webp {
+			t.Errorf("image %d does not preserve decoded WebP and its filename: %q, %q, kind %d, %d bytes", i, upload.Name, upload.Mime, upload.Kind, len(upload.Data))
+		}
+	}
+	prompt := buildPrompt(messages, nil, nil)
+	for _, want := range []string{
+		"[Tool result for screenshot]: Captured window Attachments from this tool result: image1.webp",
+		"[Tool result for second_screenshot]: Attachments from this tool result: image2.webp",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt lost attachment association %q: %s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "data:image") {
+		t.Errorf("prompt contains image bytes: %s", prompt)
+	}
+}
+
+func TestResponsesInputRejectsRemoteToolResultAttachment(t *testing.T) {
+	messages := responseInputFixture(t, `{"input":[
+		{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_image","image_url":"https://example.test/image.png"}]}
+	]}`)
+	if _, err := collectResponsesImages(messages); err == nil || !strings.Contains(err.Error(), "expected an inline data: URL") {
+		t.Fatalf("remote attachment error = %v, want inline data requirement", err)
+	}
+}
+
+func TestResponsesInputPreservesStructuredToolDenial(t *testing.T) {
+	messages := responseInputFixture(t, `{"input":[
+		{"type":"function_call_output","call_id":"call_1","status":"denied","output":"Unavailable"},
+		{"type":"function_call_output","call_id":"call_2","output":{"status":"denied"}},
+		{"type":"function_call_output","call_id":"call_3","status":"failed","output":[{"type":"input_text","text":"{\"status\":\"denied\"}"}]}
+	]}`)
+	for _, message := range messages {
+		if got := getStr(message, "status"); got != "denied" || !toolResultHasRestriction(message, contentToString(message["content"])) {
+			t.Fatalf("structured tool denial lost: %#v", message)
+		}
+	}
+}
+
+func TestResponsesInputToolResultAttachmentValidation(t *testing.T) {
+	const webp = "data:image/webp;base64,UklGRhwAAABXRUJQVlA4TA8AAAAvAUAAAAfQ/4j+ByKi/wEA"
+	const denied = `{"status":"denied"}`
+	valid := `{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_text","text":"{\"status\":\"denied\"}"},{"type":"input_image","image_url":"` + webp + `"}]}`
+	invalid := `{"type":"function_call_output","call_id":"call_2","output":[{"type":"input_image","image_url":"data:image/webp;base64,?"}]}`
+	messages := responseInputFixture(t, `{"input":[`+valid+`,`+invalid+`]}`)
+	if _, err := collectResponsesImages(messages); err == nil || !strings.Contains(err.Error(), "bad base64") {
+		t.Fatalf("malformed image error = %v, want bad base64", err)
+	}
+	if got := contentToString(messages[0]["content"]); got != denied {
+		t.Fatalf("failed request annotated an earlier tool result: %q", got)
+	}
+	if _, err := collectResponsesImages(messages[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if !toolResultHasRestriction(messages[0], contentToString(messages[0]["content"])) {
+		t.Fatal("attachment annotation lost structured error status")
 	}
 }
 

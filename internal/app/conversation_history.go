@@ -15,6 +15,7 @@ type conversationOptions struct {
 	requestScope     string
 	normalizeToolIDs bool            // Gemini permits clients to omit call/result IDs.
 	recoverToolReply context.Context // Responses may regenerate an uncommitted tool reply.
+	responseID       string
 }
 
 // conversationRequestScope separates local continuation state. prompt_cache_key
@@ -104,6 +105,9 @@ func normalizeConversationMessages(messages []map[string]interface{}) []map[stri
 		m := map[string]interface{}{"role": role, "content": contentToString(source["content"])}
 		if role == "tool" && hasToolResultError(source) {
 			m["is_error"] = true
+			if status := getStr(source, "status"); status != "" {
+				m["status"] = status
+			}
 		}
 		for _, field := range []string{"name", "tool_call_id"} {
 			if v := getStr(source, field); v != "" {
