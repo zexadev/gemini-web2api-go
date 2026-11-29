@@ -40,12 +40,12 @@ type pendingUpload struct {
 // 图片来源支持 data URL 和 http(s) 链接，后者会下载下来再传 —— 直接把链接给上游
 // 是不行的，它只认自己存储里的附件。
 func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendingUpload, error) {
-	return collectMessageMedia(messages, func(source string, index int) (pendingUpload, error) {
+	return collectMessageMedia(messages, func(source string, index, _ int) (pendingUpload, error) {
 		return materializeImage(source, proxyURL, index)
 	}, nil)
 }
 
-func collectMessageMedia(messages []map[string]interface{}, materialize func(source string, index int) (pendingUpload, error), onMedia func(messageIndex int, filename string)) ([]pendingUpload, error) {
+func collectMessageMedia(messages []map[string]interface{}, materialize func(source string, index, messageIndex int) (pendingUpload, error), onMedia func(messageIndex int, filename string)) ([]pendingUpload, error) {
 	var out []pendingUpload
 	for messageIndex, m := range messages {
 		parts, ok := m["content"].([]interface{})
@@ -81,7 +81,7 @@ func collectMessageMedia(messages []map[string]interface{}, materialize func(sou
 			if strings.TrimSpace(src) == "" {
 				continue
 			}
-			img, err := materialize(src, len(out)+1)
+			img, err := materialize(src, len(out)+1, messageIndex)
 			if err != nil {
 				return nil, err
 			}

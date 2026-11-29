@@ -187,7 +187,10 @@ func responsesToolOutput(content interface{}) interface{} {
 // originating tool result so the prompt can link each attachment to its call.
 func collectResponsesImages(messages []map[string]interface{}) ([]pendingUpload, error) {
 	toolAttachments := make(map[int][]string)
-	media, err := collectMessageMedia(messages, func(source string, index int) (pendingUpload, error) {
+	media, err := collectMessageMedia(messages, func(source string, index, messageIndex int) (pendingUpload, error) {
+		if getStr(messages[messageIndex], "role") != "tool" {
+			return materializeImage(source, "", index)
+		}
 		if !strings.HasPrefix(source, "data:") {
 			return pendingUpload{}, fmt.Errorf("tool result attachment %d: expected an inline data: URL", index)
 		}

@@ -211,3 +211,15 @@ func TestResponsesEmptyRecoveryHonorsCancellationAndRestrictions(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesToolReplyPreservesArtifactWithoutText(t *testing.T) {
+	attempts := 0
+	text, calls, _, err := generateToolReply(context.Background(), "draw a cat", nil, recoveryTestTools(), "auto", nil,
+		toolReplyOptions{responseID: "resp_test"}, func(_ string, _ func(string), _ bool) (*StreamResult, error) {
+			attempts++
+			return &StreamResult{Raw: rejectedRaw, Artifacts: []MediaArtifact{{Mime: "image/png", Data: []byte("png")}}}, nil
+		})
+	if attempts != 1 || len(calls) != 0 || err != nil || !strings.Contains(text, "![image](data:image/png;base64,cG5n)") {
+		t.Fatalf("attempts=%d text=%q calls=%v err=%v", attempts, text, calls, err)
+	}
+}

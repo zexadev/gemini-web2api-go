@@ -108,10 +108,18 @@ func generateToolReply(ctx context.Context, prompt string, messages []map[string
 	}
 	parse := func(res *StreamResult) (string, []ToolCall, error) {
 		text := extractResponseText(res.Raw)
+		var calls []ToolCall
 		if len(tools) > 0 {
-			return parseToolCalls(text)
+			var err error
+			text, calls, err = parseToolCalls(text)
+			if err != nil {
+				return "", nil, err
+			}
 		}
-		return text, nil, nil
+		if len(res.Artifacts) > 0 {
+			text = appendArtifactMarkdown(text, res.Artifacts)
+		}
+		return text, calls, nil
 	}
 	text, calls, err := parse(res)
 	_, malformed := err.(*ToolCallParseError)

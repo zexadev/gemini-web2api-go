@@ -225,13 +225,8 @@ func conversationXSRF(conv *convState, proxy Proxy, fetch func(string, int, stri
 		proxy.ID != conv.proxyID || proxy.URL != conv.proxyURL {
 		return token, err
 	}
-	if extractSAPISID(conv.cookie) == "" || cookieValue(conv.cookie, "__Secure-1PSID") == "" {
-		return token, err
-	}
 	account := accountByID(conv.accountID)
-	if account == nil || account.Status != "enabled" || account.AuthUser != conv.authuser ||
-		(account.ProxyID > 0 && account.ProxyID != proxy.ID) ||
-		account.Cookie == "" || account.Cookie == conv.cookie || cookieIdentity(account.Cookie) != cookieIdentity(conv.cookie) {
+	if !canResumeWithAccount(conv, proxy, account) || account.Cookie == conv.cookie {
 		return token, err
 	}
 
@@ -242,6 +237,58 @@ func conversationXSRF(conv *convState, proxy Proxy, fetch func(string, int, stri
 		logf("[conv] 账号 #%d 使用轮转后的登录态续接", conv.accountID)
 	}
 	return token, err
+}
+
+func canResumeWithAccount(conv *convState, proxy Proxy, account *CookieAccount) bool {
+	return account != nil && account.Status == "enabled" && account.AuthUser == conv.authuser &&
+		proxy.ID == conv.proxyID && proxy.URL == conv.proxyURL &&
+		(account.ProxyID <= 0 || account.ProxyID == proxy.ID) &&
+		extractSAPISID(conv.cookie) != "" && cookieValue(conv.cookie, "__Secure-1PSID") != "" &&
+		account.Cookie != "" && cookieIdentity(account.Cookie) == cookieIdentity(conv.cookie)
+}
+
+func rotationMatchesConversation(conv *convState, proxy Proxy, account *CookieAccount) bool {
+	// Rotation uses the account's configured egress. A continuation must keep its original one.
+	return account != nil && (conv.turn == 0 ||
+		(canResumeWithAccount(conv, proxy, account) && account.ProxyID == proxy.ID && proxyURLByID(account.ProxyID) == proxy.URL))
+}
+
+// convAccountUnusableError 是会话绑定的登录号取不到 XSRF：cookie 失效或被拦。
+// 新会话据此换下一个号；续接的会话绑死在这个号上，只能报错。
+type convAccountUnusableError struct {
+	AccountID int64
+	Err       error
+}
+
+func (e *convAccountUnusableError) Error() string { return "取 XSRF 失败: " + e.Err.Error() }
+func (e *convAccountUnusableError) Unwrap() error { return e.Err }
+
+// convXSRF 给登录态会话取 XSRF，失败时的处理跟单轮路径（gemini.go 挑号那段）一致：
+// 先强制轮转一次再重取，救回来就把新 cookie 换进会话；救不回来且是 cookie 的错
+// （xsrfErrBlamesCookie）就记一次失败。之前这里失败直接返回，不计数也不换号，
+// 开着 multi_turn 时死号的 fail_count 永远是 0、一直显示健康，新会话每次轮到它都失败。
+func convXSRF(conv *convState, proxy Proxy) (string, error) {
+	tok, err := conversationXSRF(conv, proxy, getXSRF)
+	if err == nil {
+		return tok, nil
+	}
+	if acct := accountByID(conv.accountID); rotationMatchesConversation(conv, proxy, acct) {
+		if _, _, rerr := rotateAccount(*acct); rerr == nil {
+			if fresh := accountByID(conv.accountID); fresh != nil && (conv.turn == 0 || canResumeWithAccount(conv, proxy, fresh)) {
+				if tok2, err2 := getXSRF(fresh.Cookie, conv.authuser, proxy.URL); err2 == nil {
+					logf("[cookie] 账号 #%d 轮转后恢复可用", fresh.ID)
+					conv.cookie = fresh.Cookie
+					conv.sapisid = extractSAPISID(fresh.Cookie)
+					return tok2, nil
+				}
+			}
+		}
+	}
+	if xsrfErrBlamesCookie(err) {
+		markCookieByStatus(conv.accountID, 401, err.Error())
+	}
+	logf("[conv] 账号 #%d 不可用：%v", conv.accountID, err)
+	return "", &convAccountUnusableError{AccountID: conv.accountID, Err: err}
 }
 
 // streamGenerateConv 发一路会话的一轮。turn==0 是首轮（建会话），>0 是续接（只发新消息）。
@@ -280,12 +327,11 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 	// 登录态每轮要带 at（XSRF）；匿名不要。
 	xsrf := ""
 	if conv.isLogin && conv.cookie != "" {
-		if tok, err := conversationXSRF(conv, p, getXSRF); err == nil {
-			xsrf = tok
-		} else {
-			return &StreamResult{ProxyID: p.ID, ProxyName: p.Name, AccountID: conv.accountID},
-				fmt.Errorf("取 XSRF 失败: %w", err)
+		tok, err := convXSRF(conv, p)
+		if err != nil {
+			return &StreamResult{ProxyID: p.ID, ProxyName: p.Name, AccountID: conv.accountID}, err
 		}
+		xsrf = tok
 	}
 
 	// A fresh native conversation used to bypass the single-turn prompt budget.
@@ -494,7 +540,7 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 		if pickedOK {
 			recordProxyResult(p.ID, true, "")
 		}
-		return &StreamResult{
+		result := &StreamResult{
 			Emitted:          tracker.emitted,
 			EmittedReasoning: rtracker.emitted,
 			Raw:              string(raw),
@@ -508,7 +554,9 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 			ConvRCID:         rcid,
 			TTFBMs:           ttfb,
 			TotalMs:          time.Since(t0).Milliseconds(),
-		}, nil
+		}
+		fetchUnrequestedMedia(mc, result, conv.cookie, conv.sapisid, xsrf, proxyURL, conv.authuser)
+		return result, nil
 	}
 	return &StreamResult{ProxyID: p.ID, ProxyName: p.Name, AccountID: conv.accountID}, lastErr
 }
@@ -573,10 +621,18 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
 				if !anonFirstEligible(mc, needsContextFile) {
 					a, _, perr := pickAccountForModel(mc, exclude)
 					if perr != nil {
+						// If all available accounts failed XSRF, report the last failure.
+						var unusable *convAccountUnusableError
+						if try > 0 && errors.As(err, &unusable) {
+							break
+						}
 						var last *ModelDowngradedError
 						if try > 0 && errors.As(err, &last) {
 							// 换号时已经没号可挑：报上一个号真实的降级，补上解冻时间
-							last.RetryAfter = perr.(*ModelDowngradedError).RetryAfter
+							var unavailable *ModelDowngradedError
+							if errors.As(perr, &unavailable) {
+								last.RetryAfter = unavailable.RetryAfter
+							}
 							break
 						}
 						return &StreamResult{}, perr
@@ -592,6 +648,11 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
 				}
 			}
 			res, err = runConversationTurn(p, mc, conv, delta, reasoning)
+			var unusable *convAccountUnusableError
+			if fresh && !retry && errors.As(err, &unusable) && unusable.AccountID > 0 {
+				exclude[unusable.AccountID] = true
+				continue
+			}
 			if retry || !retryOnAnotherAccount(res, err, mc, exclude) || !fresh {
 				break
 			}
@@ -649,6 +710,9 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
 			text = extractResponseText(res.Raw)
 			if len(tools) > 0 {
 				text, toolCalls, err = parseToolCalls(text)
+			}
+			if len(res.Artifacts) > 0 {
+				text = appendArtifactMarkdown(text, res.Artifacts)
 			}
 			if err == nil && text == "" && len(toolCalls) == 0 {
 				err = fmt.Errorf("upstream returned no content frame (raw %d bytes)", len(res.Raw))
