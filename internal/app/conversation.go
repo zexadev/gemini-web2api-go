@@ -316,7 +316,7 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 	inner[59] = reqUUID
 	inner[61] = []interface{}{}
 	inner[68] = 1
-	mode := mc.wireMode(conv.cookie != "")
+	mode := mc.wireMode(conv.isLogin) // 匿名续接也带 /app 拿的 session cookie，不能拿 cookie 非空判登录
 	inner[79] = mode
 	tw := mc.thinkWire()
 	inner[80] = tw
