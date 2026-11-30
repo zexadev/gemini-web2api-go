@@ -756,7 +756,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	// 只带另外 7 个槽 0/3，什么都不带 9/27。代价是它会关掉思考档——带它时 -thinking 回报普通
 	// "4 Carbon"，不带才回 "4 Carbon High"。两者怎么兼得要浏览器选 High 时的上行帧才能对，
 	// 现在先保证不挂。其余 7 个槽照抓包保留，单独测过无害。
-	if mc.Mode == 8 {
+	// 2026-11-30 boq_gemini-web-uiserver_20261130.00_p0 起，Mode=1（4 Hydrogen）及带附件/看图请求
+	// 在付费号上同样需要补齐 inner[49]=40 等浏览器槽位，否则响应流会挂起到超时。
+	// 保留 mc.Tool > 0（由下方覆盖 inner[49]）与纯文本思考档（避免关闭 High 思考链）。
+	if mc.Mode == 8 || (mc.Tool == 0 && (!mc.Thinking && mc.ThinkWire == 0 || len(files) > 0)) {
 		inner[6] = []interface{}{1}
 		inner[30] = []interface{}{}
 		inner[49] = 40
