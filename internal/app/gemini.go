@@ -36,7 +36,8 @@ const (
 	// 发 mode 1 也回报 "4 Hydrogen"，不只付费号；匿名发 mode 1 回报 3.5 Flash-Lite。
 	// 来源：上游 issue #74 及公开 otAQ7b 清单样本（2026-11-13）：
 	// https://github.com/azrinaldi/gemini-stealth-bridge/blob/ace32031a4ba9576d9f1d913c996e03d9bb6d087/internal/gemini/registry_names_test.go
-	// 账号清单可能不同；匿名拿不到，所以跟 3.8 一样要登录（modelNeedsLogin 按 hexFlash38 判）。
+	// 匿名发 mode 6 回报 4 Hydrogen（2026-11-30 浏览器匿名 Auto 实证），所以 Hydrogen 条目配 AnonMode=6，
+	// 不需要登录（modelNeedsLogin 只把没配 AnonMode 的 hexFlash38 条目算作要登录，即思考版）。
 	hexHydrogen4 = hexFlash38
 	// 4 Argon（#35）：otAQ7b 清单里主 hex 95a4c0abcba24364、短名 Argon、代号 Argon4p0、
 	// 显示名 "4 Argon"。付费/Ultra 号专属。实测**真正选中它靠的是 MODE=8（header 下标 14 /
@@ -103,6 +104,10 @@ type ModelConfig struct {
 	// UpstreamAliases 仅用于已确认的上游改名：旧客户端名仍接受原显示名和新显示名。
 	// 显式请求新模型时不接受旧显示名，避免把尚未升级的账号当成新模型。
 	UpstreamAliases []string
+	// AnonMode >0 时，匿名请求（没带 cookie）发这个 mode 而不是 Mode。匿名和登录态下同一个 mode
+	// 拿到的模型不一样（2026-11-30 实测）：匿名 mode 6 = 4 Hydrogen、mode 1 = 3.5 Flash-Lite；
+	// 免费登录号 mode 1 和 mode 6 都是 4 Hydrogen。
+	AnonMode int
 	// VideoAspect is the inner[55] aspect code for video: 16 = 16:9 (default), 17 = 9:16.
 	VideoAspect int
 	// PinAccountID forces the request onto one cookie-pool account (no fallback to
@@ -111,6 +116,14 @@ type ModelConfig struct {
 	// Cont, when set, sends this request as the next turn of an existing Gemini
 	// conversation (used for video extension: "reply to the video").
 	Cont *ConvRef
+}
+
+// wireMode 返回实际发出去的 mode（inner[79] / 模型 header 下标 14）：匿名且配了 AnonMode 时用它。
+func (mc ModelConfig) wireMode(signedIn bool) int {
+	if !signedIn && mc.AnonMode > 0 {
+		return mc.AnonMode
+	}
+	return mc.Mode
 }
 
 // ConvRef identifies the turn to continue: conversation id, the previous turn's
@@ -137,17 +150,18 @@ func (mc ModelConfig) thinkWire() int {
 // gemini-flash-lite 别名已移除：它们在服务端没有对应条目，留着只会让人
 // 以为有五种不同的模型可选。
 var Models = map[string]ModelConfig{
-	"gemini-3.6-flash":      {HexID: hexFlash36, Mode: 1, Upstream: "3.6 Flash", UpstreamAliases: []string{"4 Hydrogen"}, Desc: "Flash route: 3.5 Flash-Lite when anonymous, 4 Hydrogen when signed in"},
-	"gemini-3.5-flash-lite": {HexID: hexFlashLite, Mode: 6, Upstream: "3.5 Flash-Lite", Desc: "Fastest, lightweight"},
+	// 匿名时这两个的 mode 对调：匿名 mode 1 回报 3.5 Flash-Lite、mode 6 回报 4 Hydrogen（2026-11-30 浏览器匿名 Auto 实证）。
+	"gemini-3.6-flash":      {HexID: hexFlash36, Mode: 1, AnonMode: 6, Upstream: "3.6 Flash", UpstreamAliases: []string{"4 Hydrogen"}, Desc: "Flash route, now answered by 4 Hydrogen (anonymous and signed in)"},
+	"gemini-3.5-flash-lite": {HexID: hexFlashLite, Mode: 6, AnonMode: 1, Upstream: "3.5 Flash-Lite", Desc: "Fastest, lightweight (anonymous; signed-in free accounts get 4 Hydrogen instead)"},
 	// 3.1 Pro 的位置（mode 3）现在是 4 Neon（2026-11-19 Ultra 号实测回报 "4 Neon"）。名字留着兼容老配置，
 	// 跟 gemini-4-neon 是同一条路由。11-16 那次 mode 3 在 Ultra 号上回报 3.5 Flash-Lite，当时清单里还没有 Neon。
 	"gemini-3.1-pro": {HexID: hexPro31, Mode: 3, Upstream: "3.1 Pro", UpstreamAliases: []string{"4 Neon"}, Desc: "alias of gemini-4-neon (upstream replaced 3.1 Pro with 4 Neon); needs a signed-in PAID/Ultra Google account"},
 	// 3.8 Flash：Google 把原 3.7 那个 hex 原地升级了（同 hex，服务端显示名从 3.7 变 3.8）。
-	// 现在服务端回报 "4 Hydrogen"，登录号（含免费号）都拿得到，匿名拿不到。
+	// 现在服务端回报 "4 Hydrogen"：登录号（含免费号）发 mode 1、匿名发 mode 6 都拿得到。
 	// gemini-3.7-flash 保留为别名（同 hex）。
-	"gemini-3.8-flash":  {HexID: hexFlash38, Mode: 1, Upstream: "3.8 Flash", UpstreamAliases: []string{"4 Hydrogen"}, Desc: "Legacy Flash route, now 4 Hydrogen; needs a signed-in Google account"},
-	"gemini-3.7-flash":  {HexID: hexFlash38, Mode: 1, Upstream: "3.8 Flash", UpstreamAliases: []string{"4 Hydrogen"}, Desc: "alias of gemini-3.8-flash (same route, now 4 Hydrogen)"},
-	"gemini-4-hydrogen": {HexID: hexHydrogen4, Mode: 1, Upstream: "4 Hydrogen", Desc: "4 Hydrogen; needs a signed-in Google account (free accounts work too)"},
+	"gemini-3.8-flash":  {HexID: hexFlash38, Mode: 1, AnonMode: 6, Upstream: "3.8 Flash", UpstreamAliases: []string{"4 Hydrogen"}, Desc: "Legacy Flash route, now 4 Hydrogen"},
+	"gemini-3.7-flash":  {HexID: hexFlash38, Mode: 1, AnonMode: 6, Upstream: "3.8 Flash", UpstreamAliases: []string{"4 Hydrogen"}, Desc: "alias of gemini-3.8-flash (same route, now 4 Hydrogen)"},
+	"gemini-4-hydrogen": {HexID: hexHydrogen4, Mode: 1, AnonMode: 6, Upstream: "4 Hydrogen", Desc: "4 Hydrogen (everyday help); works anonymously and on free accounts"},
 	// 4 Argon（#35）：Mode=8 是真正的选择开关（见 hexArgon4 注释）。付费/Ultra 号专属，
 	// 免费号发它会被静默换成别的模型（11-16 是 3.5 Flash-Lite，11-19 是 4 Hydrogen），所以 gate 成要 cookie（modelNeedsLogin）。
 	// 2026-11-16 Ultra 号实测：mode 8 现在回报 "4 Carbon"（otAQ7b 里 hex 95a4… 显示名「4 Carbon」、
@@ -198,15 +212,13 @@ func hasCookie() bool {
 }
 
 // modelNeedsLogin 判断一个模型是否必须登录态才真正生效。匿名请求这批会被服务端
-// 静默降级：3.1 Pro / 3.8 Flash → 3.5 Flash-Lite；思考链消失；媒体工具变成一句
-// "Are you signed in?" 文本。是「没 cookie 时排除哪些模型」和「#20 匿名优先要不要
-// 占一个 cookie 账号」共用的单一判据。
+// 静默换成别的模型、思考链消失、媒体工具变成一句 "Are you signed in?" 文本。是
+// 「没 cookie 时排除哪些模型」和「#20 匿名优先要不要占一个 cookie 账号」共用的单一判据。
 //
-// 按 HexID + Thinking + Tool 判，跟旧的按模型名（3.1-pro/3.8-flash/3.7-flash）判
-// 逐模型核对等价：那三个正名的 HexID 就是 hexPro31 / hexFlash38，其余登录模型都被
-// Thinking 或 Tool 覆盖。
+// 按 HexID + AnonMode + Thinking + Tool 判：付费档的 hex（Pro/Neon/Carbon）一律要登录；
+// Hydrogen 那个 hex 配了 AnonMode 的条目匿名能用，其余登录模型都被 Thinking 或 Tool 覆盖。
 func modelNeedsLogin(mc ModelConfig) bool {
-	return mc.HexID == hexPro31 || mc.HexID == hexFlash38 || mc.HexID == hexArgon4 || mc.HexID == hexNeon4 || mc.Thinking || mc.ThinkWire > 0 || mc.Tool > 0
+	return mc.HexID == hexPro31 || (mc.HexID == hexFlash38 && mc.AnonMode == 0) || mc.HexID == hexArgon4 || mc.HexID == hexNeon4 || mc.Thinking || mc.ThinkWire > 0 || mc.Tool > 0
 }
 
 // anonFirstEligible 判断「匿名优先」开关下这次请求能不能走匿名（不占 cookie 账号）：
@@ -741,7 +753,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	inner[59] = reqUUID
 	inner[61] = []interface{}{}
 	inner[68] = 1
-	inner[79] = mc.Mode
+	mode := mc.wireMode(cookieStr != "")
+	inner[79] = mode
 	tw := mc.thinkWire()
 	inner[80] = tw
 	inner[91] = 0
@@ -803,7 +816,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	body := buildBody(xsrfToken)
 
 	// 抓包里 header 下标 16 和 inner[59] 是两个不同的 uuid，各生成各的。
-	modelHeader := buildModelHeader(mc.HexID, mc.Mode, mc.thinkWire(), uuid.NewString())
+	modelHeader := buildModelHeader(mc.HexID, mode, mc.thinkWire(), uuid.NewString())
 	sessionHeader := fmt.Sprintf(`["%s",1]`, reqUUID)
 
 	geminiHeaders := buildGeminiHeaders(cookieStr, sapisid, mc.HexID)
@@ -856,7 +869,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	useWC := rtCfg().WebChannel
 	wcReq := wcRequest{
 		Inner: wcInnerWithoutPrompt(inner), Prompt: prompt,
-		HexID: mc.HexID, Mode: mc.Mode, Think: mc.thinkWire(),
+		HexID: mc.HexID, Mode: mode, Think: mc.thinkWire(),
 		Cookie: cookieStr, SAPISID: sapisid, AuthUser: authUser,
 	}
 	for attempt := 0; attempt < rtCfg().RetryAttempts; attempt++ {

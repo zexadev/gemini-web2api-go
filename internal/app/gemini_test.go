@@ -253,8 +253,8 @@ func TestExtractUpstreamModel(t *testing.T) {
 // （配了有效 cookie 时它是真能用的，见 availableModels 注释。）
 func TestProHiddenWithoutCookie(t *testing.T) {
 	// cookie 池此时是空的（TestMain 给的是全新临时库）
-	if _, ok := availableModels()["gemini-3.8-flash"]; ok {
-		t.Error("无 cookie 时不该暴露 3.8 Flash")
+	if _, ok := availableModels()["gemini-4-neon"]; ok {
+		t.Error("无 cookie 时不该暴露 4 Neon")
 	}
 	// inner[80]（扩展思考）只在登录态生效，匿名带上服务端静默忽略，
 	// 所以 thinking 版跟 3.1 Pro 一样不能暴露
@@ -263,12 +263,13 @@ func TestProHiddenWithoutCookie(t *testing.T) {
 			t.Errorf("无 cookie 时不该暴露 thinking 版: %s", name)
 		}
 	}
-	if len(availableModels()) != 2 {
-		t.Errorf("无 cookie 时应只剩 2 个模型, got %d", len(availableModels()))
+	// 匿名可用：3.6 / 3.5-lite / 4 Hydrogen（含 3.8、3.7 两个旧名）
+	if len(availableModels()) != 5 {
+		t.Errorf("无 cookie 时应只剩 5 个模型, got %d", len(availableModels()))
 	}
-	_, _, err := resolveModel("gemini-3.8-flash")
+	_, _, err := resolveModel("gemini-4-neon")
 	if err == nil {
-		t.Fatal("无 cookie 时选 3.8 Flash 应该报错")
+		t.Fatal("无 cookie 时选 4 Neon 应该报错")
 	}
 	// 错误信息要说清为什么、以及怎么办，不能只是 unknown model
 	if !strings.Contains(err.Error(), "cookie") ||
@@ -278,10 +279,10 @@ func TestProHiddenWithoutCookie(t *testing.T) {
 	}
 
 	withPoolCookie(t)
-	if _, ok := availableModels()["gemini-3.8-flash"]; !ok {
-		t.Error("配了 cookie 时应暴露 3.8 Flash")
+	if _, ok := availableModels()["gemini-4-neon"]; !ok {
+		t.Error("配了 cookie 时应暴露 4 Neon")
 	}
-	if _, _, err := resolveModel("gemini-3.8-flash"); err != nil {
+	if _, _, err := resolveModel("gemini-4-neon"); err != nil {
 		t.Errorf("配了 cookie 时不该报错: %v", err)
 	}
 	for _, n := range []string{"gemini-3.6-flash-thinking", "gemini-3.5-flash-lite-thinking",
@@ -355,9 +356,11 @@ func TestReplaceRetiredDefault(t *testing.T) {
 }
 
 // modelNeedsLogin 是「没 cookie 时排除哪些模型」和「#20 匿名优先要不要占号」
-// 共用的单一判据，逐个模型钉死：纯文本非思考的 3.6/3.5-lite 匿名可用，其余全需登录。
+// 共用的单一判据，逐个模型钉死：纯文本非思考的 3.6/3.5-lite 和 Hydrogen（含 3.8/3.7 旧名）
+// 匿名可用，其余全需登录。
 func TestModelNeedsLogin(t *testing.T) {
-	anon := map[string]bool{"gemini-3.6-flash": true, "gemini-3.5-flash-lite": true}
+	anon := map[string]bool{"gemini-3.6-flash": true, "gemini-3.5-flash-lite": true,
+		"gemini-4-hydrogen": true, "gemini-3.8-flash": true, "gemini-3.7-flash": true}
 	for name, mc := range Models {
 		want := !anon[name]
 		if got := modelNeedsLogin(mc); got != want {
