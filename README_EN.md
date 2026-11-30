@@ -1,6 +1,6 @@
 # gemini-web2api-go
 
-**Gemini web → OpenAI-compatible API.** A self-hosted proxy that turns the free [gemini.google.com](https://gemini.google.com) web app into `/v1/chat/completions` — **no Google API key, no paid quota**. Single Go binary, real Chrome TLS fingerprint, cookie pool with automatic renewal, proxy pool, built-in admin dashboard, SQLite / MySQL / PostgreSQL. Image, music, canvas and video generation (`/v1/videos`) included. Models track the web app, **Gemini 4 Hydrogen** (anonymous or any signed-in account), **4 Neon** and **4 Carbon** (formerly 4 Argon) (paid account) included.
+**Gemini web → OpenAI-compatible API.** A self-hosted proxy that turns the free [gemini.google.com](https://gemini.google.com) web app into `/v1/chat/completions` — **no Google API key, no paid quota**. Single Go binary, real Chrome TLS fingerprint, cookie pool with automatic renewal, proxy pool, built-in admin dashboard, SQLite / MySQL / PostgreSQL. Image, music, canvas and video generation (`/v1/videos`) included. Models track the web app, **Gemini 4 Hydrogen** (any signed-in account), **4 Neon** and **4 Carbon** (formerly 4 Argon) (paid account) included.
 
 <img src="docs/banner.svg" alt="gemini-web2api-go — Gemini web to OpenAI-compatible API, native Gemini API and MCP" width="100%">
 
@@ -90,8 +90,8 @@ The projects most often compared with this one are the Python [Sophomoresty/gemi
   into `completion_tokens`
 
 **Models**
-- `gemini-4-hydrogen` (`gemini-3.6-flash` lands on it too) and `gemini-3.5-flash-lite` work anonymously, web search included, see [Models](#models)
-- Any Google account's cookie (free accounts included) unlocks the thinking variants, image input, image generation and more
+- `gemini-3.6-flash` and `gemini-3.5-flash-lite` work anonymously, web search included (anonymously `gemini-3.6-flash` goes through the web app's Auto, which sends each question to 4 Hydrogen or 3.5 Flash-Lite, see [Models](#models))
+- `gemini-4-hydrogen` works with any Google account's cookie (free accounts included)
 - `gemini-4-neon` (successor of 3.1 Pro) and `gemini-4-carbon` (formerly 4 Argon) need a cookie from a paid / Ultra account
 - Every model has a `-thinking` variant (extended thinking), available with a cookie
 - The old names `gemini-3.1-pro` and `gemini-4-argon` still work and land on 4 Neon and 4 Carbon
@@ -180,7 +180,7 @@ gemini-web2api-go v4.33.0
   API key:     sk-gemini-XX...XXXX  (mutable in admin UI)
   Admin UI:    http://localhost:8083/admin  (token auth)
   DB:          ./data/gemini.db
-  Models:      [gemini-3.5-flash-lite gemini-3.6-flash gemini-3.7-flash gemini-3.8-flash gemini-4-hydrogen]
+  Models:      [gemini-3.5-flash-lite gemini-3.6-flash]
   Cookie:      none (anonymous)
   Proxy:       none (direct)
   Impersonate: chrome_146
@@ -236,7 +236,7 @@ Every OpenAI-compatible client (Cherry Studio / ChatBox / Open WebUI / dify / Cu
 | API key | the `sk-gemini-…` shown on the admin panel's Settings page |
 | Model | `gemini-3.6-flash` |
 
-**newapi / one-api channel**: pick the OpenAI type, set the base URL to `http://localhost:8083` (use `http://host.docker.internal:8083` or the container name if newapi runs in Docker too), paste the API key, and list the models as `gemini-3.6-flash,gemini-4-hydrogen,gemini-3.5-flash-lite`.
+**newapi / one-api channel**: pick the OpenAI type, set the base URL to `http://localhost:8083` (use `http://host.docker.internal:8083` or the container name if newapi runs in Docker too), paste the API key, and list the models as `gemini-3.6-flash,gemini-3.5-flash-lite`.
 
 **Codex CLI** uses `/v1/responses` — point its base URL at `http://localhost:8083/v1`.
 
@@ -344,21 +344,21 @@ The frontend is a single HTML file and Chart.js is embedded in the binary, **not
 
 Models follow the Gemini web app's model picker (the list comes from `batchexecute?rpcids=otAQ7b`). Upstream reshuffled in 2026-11:
 a paid account's picker now lists **Auto (3.5 Flash-Lite) / 4 Hydrogen / 4 Neon / 4 Carbon**. 4 Neon took over 3.1 Pro's slot,
-4 Carbon is 4 Argon renamed, and 3.6 Flash is gone. The 2026-11-30 web redesign left free accounts and anonymous users with a single "Auto" entry, answered by 4 Hydrogen. What each identity actually gets (measured 2026-11-19 / 11-30):
+4 Carbon is 4 Argon renamed, and 3.6 Flash is gone. The 2026-11-30 web redesign left free accounts and anonymous users with a single "Auto" entry. What each identity actually gets (measured 2026-11-19 / 11-30):
 
-| Identity | Flash route (`gemini-3.6-flash` / `gemini-4-hydrogen`) | `gemini-3.5-flash-lite` | `gemini-4-neon` | `gemini-4-carbon` |
+| Identity | Flash route (`gemini-3.6-flash` / `gemini-4-hydrogen`) | `gemini-4-neon` | `gemini-4-carbon` |
 |---|---|---|---|
-| Anonymous | **4 Hydrogen** | 3.5 Flash-Lite | not exposed | not exposed |
-| Free account cookie | **4 Hydrogen** (no High tier for thinking) | 4 Hydrogen | unverified (on 11-17 a free account's request hung until timeout) | switched to 4 Hydrogen |
-| Paid / Ultra account cookie | **4 Hydrogen** (thinking is the High tier) | presumably 3.5 Flash-Lite (the 11-19 list shows Auto as it; untested) | **4 Neon** | **4 Carbon** |
+| Anonymous | `gemini-3.6-flash` goes through Auto: 4 Hydrogen or 3.5 Flash-Lite depending on the question; `gemini-4-hydrogen` not exposed | not exposed | not exposed |
+| Free account cookie | **4 Hydrogen** (no High tier for thinking) | unverified (on 11-17 a free account's request hung until timeout) | switched to 4 Hydrogen |
+| Paid / Ultra account cookie | **4 Hydrogen** (thinking is the High tier) | **4 Neon** | **4 Carbon** |
 
-The same request parameters get different models anonymously and signed in; the project switches them depending on whether a cookie is attached, so each model name means the same thing either way. Free accounts can't get 3.5 Flash-Lite; if you want it while the pool has accounts, turn on anonymous-first (`anon_first`) so it goes out anonymously.
+The same request parameters get different models anonymously and signed in; the project switches them depending on whether a cookie is attached. `gemini-3.5-flash-lite` is always 3.5 Flash-Lite anonymously, but a free account's cookie gets 4 Hydrogen; if you want Flash-Lite while the pool has accounts, turn on anonymous-first (`anon_first`).
 
 | Model | Description |
 |---|---|
-| `gemini-3.6-flash` | Default. Actually 4 Hydrogen (anonymous and with a cookie) |
+| `gemini-3.6-flash` | Default. Anonymously it goes through the web app's Auto (4 Hydrogen or 3.5 Flash-Lite, picked per question); 4 Hydrogen with a cookie |
 | `gemini-3.5-flash-lite` | Fast and lightweight. Actually 4 Hydrogen with a free account's cookie |
-| `gemini-4-hydrogen` | 4 Hydrogen, works anonymously |
+| `gemini-4-hydrogen` | 4 Hydrogen, **needs a cookie** (free accounts work) |
 | `gemini-3.8-flash` | Legacy name, same route as `gemini-4-hydrogen`. `gemini-3.7-flash` remains an alias |
 | `gemini-4-carbon` | 4 Carbon (most complex work; renamed upstream from 4 Argon), **needs a cookie from a PAID/Ultra Gemini account** (free accounts get switched to 4 Hydrogen) |
 | `gemini-4-argon` | Legacy name, same route as `gemini-4-carbon` |
@@ -376,9 +376,9 @@ The same request parameters get different models anonymously and signed in; the 
 | `gemini-canvas` | Canvas: generates an interactive HTML document (returned inline as a ```html block); **needs a cookie** |
 | `gemini-video` | Video generation (async, tens of seconds to a few minutes); base64 MP4 output; **needs a Pro/paid account** (free accounts are refused by the upstream content policy) |
 
-With `strict_model` enabled, the names from before and after the upstream renames accept each other: `gemini-3.6-flash` / `gemini-3.8-flash` accept `4 Hydrogen`, `gemini-4-argon` accepts `4 Carbon`, `gemini-4-carbon` also accepts `4 Argon`, and `gemini-3.1-pro` / `gemini-4-neon` accept both `3.1 Pro` and `4 Neon`; an explicit `gemini-4-hydrogen` request only accepts `4 Hydrogen`. A `gemini-3.5-flash-lite` request on a free account's cookie gets 4 Hydrogen, which `strict_model` treats as a downgrade. Hydrogen exposes the web app's normal and extended/High tiers, not the official API's `xhigh` tier.
+With `strict_model` enabled, the names from before and after the upstream renames accept each other: `gemini-3.6-flash` / `gemini-3.8-flash` accept `4 Hydrogen`, `gemini-4-argon` accepts `4 Carbon`, `gemini-4-carbon` also accepts `4 Argon`, and `gemini-3.1-pro` / `gemini-4-neon` accept both `3.1 Pro` and `4 Neon`; an explicit `gemini-4-hydrogen` request only accepts `4 Hydrogen`. When Auto sends an anonymous `gemini-3.6-flash` request to 3.5 Flash-Lite, `strict_model` treats it as a downgrade; so does a `gemini-3.5-flash-lite` request on a free account's cookie, which gets 4 Hydrogen. Hydrogen exposes the web app's normal and extended/High tiers, not the official API's `xhigh` tier.
 
-Without a cookie, `/v1/models` returns only `gemini-3.6-flash`, `gemini-4-hydrogen` (plus the legacy names `gemini-3.8-flash` / `gemini-3.7-flash`) and `gemini-3.5-flash-lite`, and asking for a login-only model fails with an explanation. An anonymous request for one is always silently switched to another model — better to fail at model selection than to hand back a reply that "succeeded" but isn't that model.
+Without a cookie, `/v1/models` returns only `gemini-3.6-flash` and `gemini-3.5-flash-lite`, and asking for a login-only model fails with an explanation. An anonymous request for one is always silently downgraded to 3.5 Flash-Lite — better to fail at model selection than to hand back a reply that "succeeded" but isn't that model.
 
 The `-thinking` variants are the web UI's "extended thinking" switch, orthogonal to the model, not extra models. The backend then reports a `High` suffix (e.g. `4 Hydrogen High`; earlier upstream called it `Extended`). **Only effective when signed in**: anonymous requests have the switch silently ignored, so they aren't exposed without a cookie.
 
@@ -415,9 +415,9 @@ you do want to bill for it.
 
 ### Known capability boundaries
 
-Anonymous calls (no cookie) reach 4 Hydrogen and 3.5 Flash-Lite plus Gemini's built-in web search. Login-only models are silently switched to another model anonymously, which is why they aren't exposed at all in that case.
+Anonymous calls (no cookie) get 3.5 Flash-Lite (the default model goes through Auto and sometimes lands on 4 Hydrogen) plus Gemini's built-in web search. Login-only models are silently downgraded to 3.5 Flash-Lite anonymously, which is why they aren't exposed at all in that case.
 
-Attaching a cookie additionally unlocks **the extended-thinking (`-thinking`) variants**, **image / video input**, **a longer context** (over-long conversations are sent as a text attachment, see below), and **image generation (`gemini-image`), music (`gemini-music`), canvas (`gemini-canvas`), video generation (`gemini-video`, needs a Pro account)**.
+Attaching a cookie additionally unlocks **4 Hydrogen**, **the extended-thinking (`-thinking`) variants**, **image / video input**, **a longer context** (over-long conversations are sent as a text attachment, see below), and **image generation (`gemini-image`), music (`gemini-music`), canvas (`gemini-canvas`), video generation (`gemini-video`, needs a Pro account)**.
 
 Deep research is still **not implemented** (a multi-step async flow). The panel's "actual model" column always shows which model the backend really used, so any downgrade is visible.
 
@@ -456,7 +456,7 @@ Saving takes effect **immediately**, no restart. Values live in the database and
 | Auto-delete conversation (`auto_delete_conversation`) | off by default. When on, each finished request deletes the conversation it left on gemini.google.com, so signed-in accounts don't pile them up. Signed-in only; async best-effort, a failed delete doesn't affect the response. |
 | Temporary chat (`temporary_chat`) | off by default. When on, uses Gemini web's native **Temporary Chat** (`inner[45]=1`): the conversation never enters the account's chat list and isn't used for model training — cleaner than auto-delete, and it saves that extra delete request. Only meaningful signed-in; automatically inactive when server-side multi-turn is on (a temporary chat leaves no list entry, while multi-turn relies on the server keeping the conversation). |
 | Full-size image download (`image_upscale`) | off by default. When on, generated images are fetched the way the web app's Download button does: upscaled 2× in each dimension on Ultra accounts, the original (not recompressed) file on other accounts. One extra request per image; falls back to the default image if it fails. See "Image & music" above. |
-| Anonymous-first (`anon_first`) | off by default. When on, requests that don't need a signed-in session (plain text, no thinking, no tool, no image) go out anonymously without consuming a cookie account, saving account quota; only 4 Neon / 4 Carbon / extended thinking / image gen / file upload etc. pick an account. When off, any request uses an account as long as the pool has one. |
+| Anonymous-first (`anon_first`) | off by default. When on, requests that don't need a signed-in session (plain text, no thinking, no tool, no image) go out anonymously without consuming a cookie account, saving account quota; only 4 Hydrogen / 4 Neon / 4 Carbon / extended thinking / image gen / file upload etc. pick an account. When off, any request uses an account as long as the pool has one. |
 | Strict model check (`strict_model`) | off by default. When an account runs out of quota for a tier, upstream doesn't error — it silently switches to a weaker model and still returns 200. When on, if the model the server reports differs from the one requested, the downgraded answer is not treated as a success: the request retries on the next account, and if the whole pool is downgraded it returns `429 insufficient_quota` (`code: model_downgraded`, with `Retry-After`). For streaming this is decided before the first token is sent, so you never get half an answer followed by an error. Media models (image/music/video/canvas) are not checked. |
 | Downgrade cooldown (`strict_model_cooldown_min`) | Works with strict model check: how long a downgraded account rests for that model before being used again. Default 300 minutes (web usage is counted over a 5-hour window). 0 = do not remember, retry on every request. |
 | Retry attempts / retry delay / upstream timeout | |
@@ -482,7 +482,7 @@ Every value is range-checked on the server (for example `retry_attempts` accepts
 | Item | Notes |
 |---|---|
 | API key | generated on first boot, rotatable or replaceable from the panel |
-| Google cookie | import it on the Cookie pool page, effective on save; several accounts can be imported. Once the pool has an account, `gemini-4-neon`, the `-thinking` variants and the other login-only models appear in the model list |
+| Google cookie | import it on the Cookie pool page, effective on save; several accounts can be imported. Once the pool has an account, `gemini-4-hydrogen` and the other login-only models appear in the model list |
 
 Both live in the database. Saved values are never echoed back (the cookie only reports how many cookies were recognised and whether the key ones are present).
 
@@ -520,11 +520,11 @@ All flags:
 
 ## Cookie (optional)
 
-Attaching a Google account cookie makes requests run as a signed-in session. What it buys you is **the reasoning chain** (see the reasoning section above). Verified on a free account: requests on the Flash route report `4 Hydrogen`.
+Attaching a Google account cookie makes requests run as a signed-in session. What it buys you is **4 Hydrogen plus its reasoning chain** (see the reasoning section above). Verified on a free account: requests on the Flash route report `4 Hydrogen`.
 
 > Signed-in requests must carry an extra XSRF token. The project fetches it from the Gemini page automatically, caches it per cookie and re-fetches on expiry — nothing to configure. (Missing it makes **every** request fail with 400 while anonymous traffic keeps working — an earlier version hit exactly that.)
 
-A signed-in session unlocks the reasoning chain, image/video input, **image generation (`gemini-image`) / music (`gemini-music`)** (see "Image & music" above), **canvas (`gemini-canvas`)** — an interactive HTML document returned inline — and **video generation (`gemini-video`, needs a Pro account)**. Deep research also needs a signed-in session but **is not implemented here yet**.
+A signed-in session unlocks 4 Hydrogen + reasoning chain, image/video input, **image generation (`gemini-image`) / music (`gemini-music`)** (see "Image & music" above), **canvas (`gemini-canvas`)** — an interactive HTML document returned inline — and **video generation (`gemini-video`, needs a Pro account)**. Deep research also needs a signed-in session but **is not implemented here yet**.
 
 1. Sign in to [gemini.google.com](https://gemini.google.com)
 2. Recommended: copy the whole string. DevTools (F12) → Network → any request to `gemini.google.com` → right-click "Copy as cURL", and take the full `Cookie:` line. You can also copy items one by one from Application → Cookies → `https://gemini.google.com`
@@ -542,7 +542,7 @@ The JSON form `{"cookie": "SID=...; ...", "sapisid": "..."}` is also accepted. R
 
 **Automatic sync from a browser extension**: the repo's `extension/` directory is a browser extension (Firefox / Chrome / Edge) that pushes the browser's current gemini.google.com cookies to `POST /admin/api/cookies/sync` every few minutes, and again within 30 seconds whenever a key cookie changes, so you don't have to re-export by hand. The server matches the account by `SAPISID + __Secure-1PSID` plus the account index and updates it, or creates a new one; an account that was auto-disabled is re-enabled when fresh cookies arrive. Nothing syncs while the browser is closed. Installation and settings: [`extension/README.md`](extension/README.md). You can also call the endpoint yourself: body `{"cookie": "<string or JSON array>", "authuser": 0, "label": "optional"}` with `Authorization: Bearer <admin token>`.
 
-**The Cookie pool page is the only place cookies live.** Each request picks an enabled account least-recently-used first and advances the rotation. As soon as the pool holds an enabled account, `gemini-4-neon`, the `-thinking` variants and the other login-only models appear in the model list.
+**The Cookie pool page is the only place cookies live.** Each request picks an enabled account least-recently-used first and advances the rotation. As soon as the pool holds an enabled account, `gemini-4-hydrogen` and the other login-only models appear in the model list.
 
 An account's "failure count" and "last success" columns update automatically. Only **failures that really are the cookie's fault** count: 401/403, a page with no signed-in session, or a redirect to the Google sign-in page. Network errors, timeouts, proxy failures and Google blocks (redirects to `/sorry`) are excluded, because residential exits degrade often enough that counting them would turn the failure count into proxy noise and make healthy cookies look like the worst offenders. **An account with 3 consecutive auth failures is disabled automatically** (not deleted: it is flagged red in the panel, re-import and enable it again).
 
@@ -635,7 +635,7 @@ This does not change the blocking threshold, though: in a same-start comparison,
 |---|---|---|
 | `POST /v1/chat/completions` | ✅ | Real streaming: every upstream frame is forwarded as a delta (a 400-character Chinese answer produced 40 chunks). Chunk sequence is `delta{role}` → `delta{content}`×N → empty `delta` + `finish_reason` → `[DONE]`. With `tools`, text still streams as it arrives; only the tool_call block is held back, parsed once complete, then sent |
 | `POST /v1/responses` | ✅ | OpenAI Responses API (used by Codex CLI). Real streaming, events emitted as they arrive; tool calls handled as above |
-| `GET /v1/models` | ✅ | Only the text models that don't need a login anonymously; the login-only ones are listed once the pool has a cookie |
+| `GET /v1/models` | ✅ | Only the 2 text models anonymously; the login-only ones are listed once the pool has a cookie |
 | `GET /` | ✅ | Health check, unauthenticated, returns status/version/models |
 | `/v1beta/models/…` (Google native format) | ✅ | See [Gemini native API](#gemini-native-api) |
 | `/v1/embeddings`, `/v1/images/*`, `/v1/audio/*` | ❌ | Not implemented, return 404 |
@@ -719,7 +719,7 @@ docker-compose.yml         single container, pulls the ghcr image by default, sq
 | Every request times out | This host can't reach `gemini.google.com` | Configure a proxy (panel or `--proxy`). Note that **`HTTPS_PROXY` is not read** |
 | With a proxy client in TUN mode, the browser reaches Gemini but this service times out | Go uses its own DNS resolver by default and bypasses the system resolver the proxy client hooks (#96) | Set `GODEBUG=netdns=cgo` before starting so it uses the system resolver, or configure a proxy in the panel |
 | Exits at startup with `unable to open database file (14)` | The container runs as nonroot (uid 65532) but the bind-mounted host directory is owned by root, so it can't be written | Use a named volume (the default in compose), or `sudo chown -R 65532:65532 ./data` |
-| `gemini-4-hydrogen-thinking`, `gemini-image` etc. error out immediately | Login-only models aren't exposed without a cookie, by design | Add an account on the Cookie pool page and they become available |
+| `gemini-4-hydrogen` etc. error out immediately | Login-only models aren't exposed without a cookie, by design | Add an account on the Cookie pool page and they become available |
 | Every request returns 502 after attaching a cookie | The cookie expired, so the XSRF token can't be fetched | Re-export the cookie. Quick check: if `gemini-4-hydrogen` reports 3.5 Flash-Lite, it's expired |
 | "Check" reports **302 → `accounts.google.com/ServiceLogin`** on every account at once | Most likely `OSID` is missing (required since 2026-11); the panel marks it "Missing OSID" | Re-export the full cookie on a signed-in gemini.google.com page ("Copy as cURL", take the `Cookie:` line) |
 | Cookie dies in about 30 minutes; keepalive does nothing | Chrome device-bound session; rotating `__Secure-1PSIDTS` returns 401 | Re-login in **Firefox** and export again. The panel Keep-alive button should report that `__Secure-1PSIDTS` was refreshed |
@@ -761,8 +761,8 @@ spread requests across exits with the proxy pool rather than adding accounts.
 
 ### What do I get with a free account versus Pro / paid?
 
-Anonymous (no cookie): 4 Hydrogen (`gemini-4-hydrogen`; `gemini-3.6-flash` / `gemini-3.8-flash` land on it too) and 3.5 Flash-Lite (`gemini-3.5-flash-lite`), web search included.
-A free account's cookie additionally unlocks the `-thinking` variants (no High tier on free accounts),
+Anonymous (no cookie): `gemini-3.6-flash` and `gemini-3.5-flash-lite`, web search included. The former goes through the web app's Auto (4 Hydrogen or 3.5 Flash-Lite per question); the latter is always 3.5 Flash-Lite.
+A free account's cookie additionally unlocks 4 Hydrogen (`gemini-4-hydrogen`; `gemini-3.6-flash` / `gemini-3.8-flash` land on it too), the `-thinking` variants (no High tier on free accounts),
 image / video input, image generation, music and canvas.
 A paid account additionally unlocks 4 Neon (`gemini-4-neon` / `gemini-3.1-pro`), 4 Carbon (`gemini-4-carbon` / `gemini-4-argon`), Hydrogen's High thinking tier,
 and video generation (`gemini-video` / `/v1/videos`).
@@ -791,7 +791,7 @@ The names remain (`gemini-3.8-flash` and `gemini-3.8-flash-thinking`, with `gemi
 
 ### Can I use Gemini 4 Hydrogen through this? How?
 
-Use `gemini-4-hydrogen`, or `gemini-4-hydrogen-thinking` for extended thinking. The plain model works anonymously. The thinking variant needs any Google account's cookie, free accounts included (on a free account it has no High tier), and isn't exposed without one.
+Use `gemini-4-hydrogen`, or `gemini-4-hydrogen-thinking` for extended thinking. Any Google account's cookie works, free accounts included (on a free account the thinking variant has no High tier). Neither model is exposed without a cookie.
 With `strict_model` enabled, replies from any other model are treated as downgrades and retried on another account; the request returns `429` when no account satisfies it. The web app's High tier is not the official API's `xhigh` tier, which this project does not expose.
 
 ### Can I use Gemini 4 Carbon (formerly 4 Argon) through this? How?
