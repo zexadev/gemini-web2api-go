@@ -800,6 +800,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	if mc.Tool > 0 {
 		inner[49] = mc.Tool
 	}
+	// 带 49=40 时 inner[45] 临时对话不生效（2026-11-30 Ultra 号：49=40 成功 16 次，会话列表多出 16 条；
+	// 不带 49 的成功请求一条没留），自动删会话不能再以「临时对话开着」为由跳过。
+	tempChatHolds := temporaryChatEligible() && inner[49] != 40
 	// 视频还要在 inner[55] 指定画幅比例：[[16]]=16:9，[[17]]=9:16（抓包）。
 	if mc.Tool == toolVideo {
 		aspect := 16
@@ -1057,7 +1060,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		//
 		// 临时对话（#34）生效时跳过：那条压根没进会话列表，删它是多发一次 RPC 删空气。
 		// 这正是临时对话比 create-then-delete 省的那一次出站请求。
-		if rtCfg().AutoDeleteConversation && !temporaryChatEligible() && cookieStr != "" && xsrfToken != "" {
+		//
+		// 开了临时对话却被 49=40 废掉时也删：用户要的是「不留会话」，没开 auto_delete 也照删。
+		if (rtCfg().AutoDeleteConversation || temporaryChatEligible()) && !tempChatHolds && cookieStr != "" && xsrfToken != "" {
 			if cid := extractConversationID(string(raw)); cid != "" {
 				go deleteConversation(cid, cookieStr, sapisid, xsrfToken, proxyURL, authUser)
 			}
