@@ -1,6 +1,6 @@
 # gemini-web2api-go
 
-**Gemini web → OpenAI-compatible API.** A self-hosted proxy that turns the free [gemini.google.com](https://gemini.google.com) web app into `/v1/chat/completions` — **no Google API key, no paid quota**. Single Go binary, real Chrome TLS fingerprint, cookie pool with automatic renewal, proxy pool, built-in admin dashboard, SQLite / MySQL / PostgreSQL. Image, music, canvas and video generation (`/v1/videos`) included. Models track the web app, **Gemini 4 Hydrogen** (any signed-in account), **4 Neon** and **4 Carbon** (formerly 4 Argon) (paid account) included.
+**Gemini web → OpenAI-compatible API.** A self-hosted proxy that turns the free [gemini.google.com](https://gemini.google.com) web app into `/v1/chat/completions` — **no Google API key, no paid quota**. Single Go binary, real Chrome TLS fingerprint, cookie pool with automatic renewal, proxy pool, built-in admin dashboard, SQLite / MySQL / PostgreSQL. Image, music, canvas and video generation (`/v1/videos`) included. Models track the web app, **Gemini 4 Hydrogen** (anonymous or any signed-in account), **4 Neon** and **4 Carbon** (formerly 4 Argon) (paid account) included.
 
 <img src="docs/banner.svg" alt="gemini-web2api-go — Gemini web to OpenAI-compatible API, native Gemini API and MCP" width="100%">
 
@@ -89,8 +89,8 @@
 - `usage` 用 tiktoken 算，`reasoning_tokens` 单列不计入 `completion_tokens`
 
 **模型**
-- 匿名可用 `gemini-3.6-flash`、`gemini-3.5-flash-lite`，含联网搜索（匿名下两者实际都是 3.5 Flash-Lite，见[模型](#模型)）
-- `gemini-4-hydrogen` 挂任意 Google 账号 cookie 可用（免费号也行）
+- 匿名可用 `gemini-4-hydrogen`（`gemini-3.6-flash` 也落到它）和 `gemini-3.5-flash-lite`，含联网搜索，见[模型](#模型)
+- 挂任意 Google 账号 cookie（免费号也行）解锁思考版、读图、生图等
 - `gemini-4-neon`（接替 3.1 Pro）、`gemini-4-carbon`（原 4 Argon）要付费 / Ultra 账号的 cookie
 - 各模型都有 `-thinking` 版（扩展思考），挂 cookie 后可用
 - 老名字 `gemini-3.1-pro`、`gemini-4-argon` 照样能用，分别落到 4 Neon 和 4 Carbon
@@ -172,7 +172,7 @@ gemini-web2api-go v4.33.0
   API key:     sk-gemini-XX...XXXX  (mutable in admin UI)
   Admin UI:    http://localhost:8083/admin  (token auth)
   DB:          ./data/gemini.db
-  Models:      [gemini-3.5-flash-lite gemini-3.6-flash]
+  Models:      [gemini-3.5-flash-lite gemini-3.6-flash gemini-3.7-flash gemini-3.8-flash gemini-4-hydrogen]
   Cookie:      none (anonymous)
   Proxy:       none (direct)
   Impersonate: chrome_146
@@ -231,7 +231,7 @@ curl.exe --% http://127.0.0.1:8083/v1/chat/completions -H "Content-Type: applica
 
 **newapi / one-api 建渠道**：类型选 OpenAI，Base URL 填 `http://localhost:8083`（跟 newapi 同在
 docker 里就写 `http://host.docker.internal:8083` 或容器名），密钥填 API key，模型填
-`gemini-3.6-flash,gemini-3.5-flash-lite`。
+`gemini-3.6-flash,gemini-4-hydrogen,gemini-3.5-flash-lite`。
 
 **Codex CLI** 走 `/v1/responses`，把 base url 指到 `http://localhost:8083/v1` 即可。
 
@@ -336,19 +336,23 @@ Claude Code / Cursor 这类 MCP 客户端直接调用。
 
 模型跟着 Gemini 网页端的模型选择器走（清单来自 `batchexecute?rpcids=otAQ7b`）。2026-11 上游换了一轮：
 付费号的选择器里现在是 **Auto（3.5 Flash-Lite）/ 4 Hydrogen / 4 Neon / 4 Carbon**。4 Neon 接替了 3.1 Pro 的位置，
-4 Carbon 是 4 Argon 改名而来，3.6 Flash 没了。实测各身份实际拿到的模型（2026-11-19）：
+4 Carbon 是 4 Argon 改名而来，3.6 Flash 没了。2026-11-30 网页又改版，免费号和匿名的选择器只剩一个「Auto」，
+实际回答的是 4 Hydrogen。实测各身份实际拿到的模型（2026-11-19 / 11-30）：
 
-| 身份 | Flash 路由（`gemini-3.6-flash` / `gemini-4-hydrogen`） | `gemini-4-neon` | `gemini-4-carbon` |
-|---|---|---|---|
-| 匿名 | 3.5 Flash-Lite | 不暴露 | 不暴露 |
-| 免费号 cookie | **4 Hydrogen**（思考版没有 High 档） | 未验证（11-17 免费号请求会卡到超时） | 降级成 4 Hydrogen |
-| 付费 / Ultra 号 cookie | **4 Hydrogen**（思考版是 High 档） | **4 Neon** | **4 Carbon** |
+| 身份 | Flash 路由（`gemini-3.6-flash` / `gemini-4-hydrogen`） | `gemini-3.5-flash-lite` | `gemini-4-neon` | `gemini-4-carbon` |
+|---|---|---|---|---|
+| 匿名 | **4 Hydrogen** | 3.5 Flash-Lite | 不暴露 | 不暴露 |
+| 免费号 cookie | **4 Hydrogen**（思考版没有 High 档） | 4 Hydrogen | 未验证（11-17 免费号请求会卡到超时） | 降级成 4 Hydrogen |
+| 付费 / Ultra 号 cookie | **4 Hydrogen**（思考版是 High 档） | 应是 3.5 Flash-Lite（11-19 清单里 Auto 是它，没实测） | **4 Neon** | **4 Carbon** |
+
+匿名和登录态下同一个请求参数拿到的模型不同，本项目按有没有带 cookie 自动换参数，模型名的含义两边一致。
+免费号上拿不到 3.5 Flash-Lite；想用它又池里有号，可以开「匿名优先」（`anon_first`）让它走匿名。
 
 | 模型 | 描述 |
 |---|---|
-| `gemini-3.6-flash` | 默认。匿名时实际是 3.5 Flash-Lite，挂 cookie 后实际是 4 Hydrogen |
-| `gemini-3.5-flash-lite` | 极速、轻量 |
-| `gemini-4-hydrogen` | 4 Hydrogen，**要配 cookie**（免费号也行） |
+| `gemini-3.6-flash` | 默认。实际是 4 Hydrogen（匿名和挂 cookie 都是） |
+| `gemini-3.5-flash-lite` | 极速、轻量。免费号 cookie 下实际是 4 Hydrogen |
+| `gemini-4-hydrogen` | 4 Hydrogen，匿名可用 |
 | `gemini-3.8-flash` | 旧名称，跟 `gemini-4-hydrogen` 同一条路由。`gemini-3.7-flash` 仍为别名 |
 | `gemini-4-carbon` | 4 Carbon（最复杂的任务，上游从 4 Argon 改名而来），**要付费/Ultra Gemini 账号的 cookie**（免费号会被换成 4 Hydrogen）|
 | `gemini-4-argon` | 旧名称，跟 `gemini-4-carbon` 同一条路由 |
@@ -368,11 +372,11 @@ Claude Code / Cursor 这类 MCP 客户端直接调用。
 
 启用 `strict_model` 后，上游改名前后的两个名字互认：`gemini-3.6-flash` / `gemini-3.8-flash` 接受 `4 Hydrogen`，
 `gemini-4-argon` 接受 `4 Carbon`，`gemini-4-carbon` 也接受 `4 Argon`，`gemini-3.1-pro` 和 `gemini-4-neon` 互认 `3.1 Pro` / `4 Neon`；显式请求 `gemini-4-hydrogen` 只接受 `4 Hydrogen`。
-匿名请求 `gemini-3.6-flash` 回的是 3.5 Flash-Lite，开着 `strict_model` 时会被判成降级。
+免费号 cookie 请求 `gemini-3.5-flash-lite` 回的是 4 Hydrogen，开着 `strict_model` 时会被判成降级。
 Hydrogen 仅提供网页端普通档和扩展/High 档，不提供官方 API 的 `xhigh`。
 
-没配 cookie 时 `/v1/models` 只返回 `gemini-3.6-flash` 和 `gemini-3.5-flash-lite`，选要登录的模型会直接报错并说明
-原因。因为匿名请求它们必然被静默降级成 3.5 Flash-Lite——与其让客户端拿到一个
+没配 cookie 时 `/v1/models` 只返回 `gemini-3.6-flash`、`gemini-4-hydrogen`（含旧名 `gemini-3.8-flash` / `gemini-3.7-flash`）
+和 `gemini-3.5-flash-lite`，选要登录的模型会直接报错并说明原因。因为匿名请求它们必然被静默换成别的模型——与其让客户端拿到一个
 "成功但其实不是那个模型"的回复，不如在选型时就失败。
 
 `-thinking` 是网页 UI 上「扩展思考」的开关，跟模型正交——每个模型都能开，
@@ -417,10 +421,10 @@ I've successfully defined..."
 
 ### 已知的能力边界
 
-匿名调用（不挂 cookie）只能拿到 3.5 Flash-Lite + Gemini 自带的联网搜索。
-要登录的模型匿名时被静默降级成 3.5 Flash-Lite，所以干脆不暴露。
+匿名调用（不挂 cookie）能拿到 4 Hydrogen、3.5 Flash-Lite + Gemini 自带的联网搜索。
+要登录的模型匿名时被静默换成别的模型，所以干脆不暴露。
 
-挂上 cookie 额外解锁：**4 Hydrogen**、**扩展思考版（`-thinking`）**、**读图 / 读视频**、
+挂上 cookie 额外解锁：**扩展思考版（`-thinking`）**、**读图 / 读视频**、
 **更长的上下文**（超长对话自动转成文本附件发，见下文），以及 **生图（`gemini-image`）**、
 **音乐（`gemini-music`）**、**画布（`gemini-canvas`）**、**生视频（`gemini-video`，要 Pro 号）**。
 
@@ -479,7 +483,7 @@ curl http://127.0.0.1:8083/v1/chat/completions \
 | 自动删会话（`auto_delete_conversation`） | 默认关。开启后每次出完结果自动删掉 gemini.google.com 上留下的这条会话，免得登录账号里堆一堆。只登录态生效，异步 best-effort、删失败不影响响应。 |
 | 临时对话（`temporary_chat`） | 默认关。开启后走 Gemini 网页端原生「临时对话」：会话压根不进账号的会话列表、不用于模型训练，比「自动删会话」更干净，还省掉那次删除请求。只登录态有意义；开了「服务端多轮续接」时自动不生效（临时对话不留列表，多轮要靠服务端留会话）。 |
 | 生图下载原图/放大（`image_upscale`） | 默认关。开启后照网页「下载」按钮取生成的图：Ultra 号放大到宽高各 2 倍，普通号拿到未重新压缩的原始文件。每张图多一次请求；取不到就退回默认那张。见上文「生图 / 音乐」。 |
-| 匿名优先（`anon_first`） | 默认关。开启后不需要登录态能力的请求（纯文本、非思考、无工具、不带图）走匿名、不占用 cookie 账号，省账号额度；用到 4 Hydrogen / 4 Neon / 4 Carbon / 扩展思考 / 生图 / 传文件这些才挑号。关掉则只要池里有号就一律用号。 |
+| 匿名优先（`anon_first`） | 默认关。开启后不需要登录态能力的请求（纯文本、非思考、无工具、不带图）走匿名、不占用 cookie 账号，省账号额度；用到 4 Neon / 4 Carbon / 扩展思考 / 生图 / 传文件这些才挑号。关掉则只要池里有号就一律用号。 |
 | 严格模型校验（`strict_model`） | 默认关。账号某一档额度用完时，上游不报错，而是静默换成更弱的模型照样回 200。开启后，服务端自报的模型跟请求的不一致就不把降级回答当成功：换下一个号重试，全池都被降级就回 `429 insufficient_quota`（`code: model_downgraded`，带 `Retry-After`）。流式在吐出第一个字之前就判断，不会先吐一半再报错。媒体模型（生图/音乐/视频/画布）不参与判断。 |
 | 降级冷却（`strict_model_cooldown_min`） | 配合严格模型校验：被降级的号在这个模型上歇多久再用，默认 300 分钟（网页端用量按 5 小时窗口算）。0 = 不记，每次请求都重新试。 |
 | 重试次数 / 重试间隔 / 上游超时 | |
@@ -505,7 +509,7 @@ curl http://127.0.0.1:8083/v1/chat/completions \
 | 项 | 说明 |
 |---|---|
 | API Key | 首次启动自动生成，面板里可轮换或自定义 |
-| Google Cookie | 面板「Cookie 池」页导入，保存即生效，可以导入多个账号。池里有账号后 `gemini-4-hydrogen` 等要登录的模型才会出现在模型列表里 |
+| Google Cookie | 面板「Cookie 池」页导入，保存即生效，可以导入多个账号。池里有账号后 `gemini-4-neon`、`-thinking` 等要登录的模型才会出现在模型列表里 |
 
 两者都存在数据库里。已保存的值不回显（cookie 只显示识别到几个、关键项齐不齐）。
 
@@ -548,7 +552,7 @@ Cookie 池（按 URL、cookie 内容去重），之后一律从面板管理。�
 
 ## Cookie（可选）
 
-挂 Google 账号 cookie 后请求走登录态，多出来的能力是 **4 Hydrogen + 思考链**
+挂 Google 账号 cookie 后请求走登录态，多出来的能力是 **思考链**
 （见上文「思考链」一节）、**读图 / 读视频**、**生图（`gemini-image`）/ 音乐（`gemini-music`）
 / 画布（`gemini-canvas`）/ 生视频（`gemini-video`，要 Pro 号）**。免费账号实测
 请求 Flash 路由回报的就是 `4 Hydrogen`。
@@ -585,7 +589,7 @@ JSON 形式 `{"cookie": "SID=...; ...", "sapisid": "..."}` 也吃。带 `SAPISID
 接口也可以自己调：body `{"cookie": "<整串或 JSON 数组>", "authuser": 0, "label": "可选"}`，带 `Authorization: Bearer <admin token>`。
 
 **cookie 只有「Cookie 池」这一个入口**：每个请求按最久未用优先挑一个 enabled 账号，
-挑中即推进轮转。池子里有 enabled 账号，`gemini-4-hydrogen` 等要登录的模型就会出现在模型列表里。
+挑中即推进轮转。池子里有 enabled 账号，`gemini-4-neon`、`-thinking` 等要登录的模型就会出现在模型列表里。
 
 账号的「失败次数 / 最近成功」会随请求自动更新。判据是**只把确实是 cookie 的问题算作失败**：
 401/403、页面没有登录态、被跳到 Google 登录页。网络错误、超时、代理失败、被 Google 拦（跳 `/sorry`）
@@ -715,7 +719,7 @@ Chrome 指纹得有别的理由（比如担心长期账号画像），不能指�
 |---|---|---|
 | `POST /v1/chat/completions` | ✅ | 真流式：上游每出一帧就转发增量（实测 400 字中文回答产生 40 个 chunk）。chunk 序列为 `delta{role}` → `delta{content}`×N → 空 `delta`+`finish_reason` → `[DONE]`。带 `tools` 时正文照样逐段推，只把 tool_call 块扣住、收完整解析后再发 |
 | `POST /v1/responses` | ✅ | OpenAI Responses API（Codex CLI 用）。真流式，事件序列逐段推；工具调用同上 |
-| `GET /v1/models` | ✅ | 匿名只列 2 个文本模型，池里有 cookie 时再列出要登录的那些 |
+| `GET /v1/models` | ✅ | 匿名只列不用登录的文本模型，池里有 cookie 时再列出要登录的那些 |
 | `GET /` | ✅ | 健康检查，不鉴权，返回 status/version/models |
 | `/v1beta/models/…`（Google 原生格式） | ✅ | 见 [Gemini 原生接口](#gemini-原生接口) |
 | `/v1/embeddings`、`/v1/images/*`、`/v1/audio/*` | ❌ | 未实现，返回 404 |
@@ -799,7 +803,7 @@ docker-compose.yml         单容器，默认拉 ghcr 镜像，sqlite 挂 volume
 | 请求全部超时 | 本机到 `gemini.google.com` 不通 | 配代理（面板「代理池」或 `--proxy`）。注意**不读 `HTTPS_PROXY` 环境变量** |
 | 开着代理软件的 TUN 模式，浏览器能开 Gemini，本服务却超时或连不上 | Go 默认用自己的 DNS 解析，绕开了代理软件接管的系统解析（#96） | 启动前设环境变量 `GODEBUG=netdns=cgo`，改走系统解析器；或者直接在面板配代理 |
 | 启动即退出，报 `unable to open database file (14)` | 容器以 nonroot(uid 65532) 运行，而 bind mount 的宿主目录属主是 root，写不进去 | 改用具名卷（compose 默认已是），或 `sudo chown -R 65532:65532 ./data` |
-| 选 `gemini-4-hydrogen` 等直接报错 | 没配 cookie 时要登录的模型不暴露，这是故意的 | 在面板「Cookie 池」导入 cookie 后即可用 |
+| 选 `gemini-4-hydrogen-thinking`、`gemini-image` 等直接报错 | 没配 cookie 时要登录的模型不暴露，这是故意的 | 在面板「Cookie 池」导入 cookie 后即可用 |
 | 挂了 cookie 后请求全部 502 | cookie 已失效，取不到 XSRF token | 重新导出 cookie。判据：请求 `gemini-4-hydrogen` 若回报 3.5 Flash-Lite 就是失效了 |
 | 「检测」报 **302 → `accounts.google.com/ServiceLogin`**，所有号同时出现 | 多半缺 `OSID`（2026-11 起必需），面板会标「缺 OSID」 | 在已登录的 gemini.google.com 页面重新导出完整 cookie（「复制为 cURL」取 `Cookie:` 行） |
 | cookie 大约半小时就失效，保活没用 | Chrome 设备绑定会话，`__Secure-1PSIDTS` 换发 401 | 用 **Firefox** 重新登录再导出；点面板「保活」应能看到刷新了 `__Secure-1PSIDTS` |
@@ -836,8 +840,8 @@ Docker 用默认 bridge 网络时上游可能返回空内容（Google 拒绝某�
 
 ### 免费账号和 Pro / 付费账号差在哪？
 
-匿名（不挂 cookie）：`gemini-3.6-flash`、`gemini-3.5-flash-lite`，含联网搜索，实际都是 3.5 Flash-Lite。
-挂免费账号 cookie：额外解锁 4 Hydrogen（`gemini-4-hydrogen`，`gemini-3.6-flash` / `gemini-3.8-flash` 也会落到它）、思考版（`-thinking`，免费号没有 High 档）、读图 / 读视频、生图、音乐、画布。
+匿名（不挂 cookie）：4 Hydrogen（`gemini-4-hydrogen`，`gemini-3.6-flash` / `gemini-3.8-flash` 也会落到它）、3.5 Flash-Lite（`gemini-3.5-flash-lite`），含联网搜索。
+挂免费账号 cookie：额外解锁思考版（`-thinking`，免费号没有 High 档）、读图 / 读视频、生图、音乐、画布。
 付费账号额外解锁：4 Neon（`gemini-4-neon` / `gemini-3.1-pro`）、4 Carbon（`gemini-4-carbon` / `gemini-4-argon`）、Hydrogen 的 High 思考档和生视频（`gemini-video` / `/v1/videos`）。
 
 ### 为什么每发一条消息，gemini.google.com 里就多出一个会话？
@@ -863,8 +867,8 @@ Function calling 是 prompt 级实现，模型不一定每次都按格式返回�
 
 ### 能用 Gemini 4 Hydrogen 吗？怎么用？
 
-模型名是 `gemini-4-hydrogen`，扩展思考用 `gemini-4-hydrogen-thinking`。在管理面板导入任意 Google 账号的 cookie 就行，免费号也能用
-（免费号的思考版没有 High 档）；没配 cookie 时不暴露这两个模型。
+模型名是 `gemini-4-hydrogen`，扩展思考用 `gemini-4-hydrogen-thinking`。普通版匿名就能用；思考版要在管理面板导入任意 Google 账号的 cookie，
+免费号也行（免费号的思考版没有 High 档），没配 cookie 时不暴露。
 开启 `strict_model` 后，其他模型的回答会按降级处理、换号重试，全池都不满足时返回 `429`。网页端的 High 档不等同于官方 API 的 `xhigh`，本项目不提供后者。
 
 ### 能用 Gemini 4 Carbon（原 4 Argon）吗？怎么用？
