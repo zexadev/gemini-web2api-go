@@ -248,6 +248,20 @@ func applyMode8Slots(inner []interface{}) {
 	inner[98] = 1
 }
 
+// applyNoHangSlots 给付费号容易挂起的 mode 补槽，signedIn 为真表示这次带登录 cookie。
+func applyNoHangSlots(inner []interface{}, mode int, signedIn bool) {
+	if mode == 8 {
+		applyMode8Slots(inner)
+	}
+	// 4 Neon（mode 3）同理：付费号上不带 botguard（inner[3]/[4]）就挂，inner[49]=40 绕得过去。
+	// 2026-11-30 Ultra 号同一程序交替：不带 49 普通 0/5、-thinking 0/3 全挂到超时；带 40 普通
+	// 5/5、-thinking 3/3，但 -thinking 只回报普通 "4 Neon"（High 没了）。Neon 只有付费号能用，
+	// 所以不用查档位。只在登录态发：匿名带 49=40 会 0.2 秒回空响应。
+	if mode == 3 && signedIn {
+		inner[49] = 40
+	}
+}
+
 // temporaryChatEligible 判断这次请求该不该走网页端原生「临时对话」（inner[45]=1，#34）。
 //
 // 与 multi_turn 冲突：临时对话不进会话列表，而 multi_turn 要按历史认出续接、靠服务端
@@ -781,16 +795,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	if tw != thinkingNormal {
 		inner[96] = 1
 	}
-	if mc.Mode == 8 {
-		applyMode8Slots(inner)
-	}
-	// 4 Neon（mode 3）同理：付费号上不带 botguard（inner[3]/[4]）就挂，inner[49]=40 绕得过去。
-	// 2026-11-30 Ultra 号同一程序交替：不带 49 普通 0/5、-thinking 0/3 全挂到超时；带 40 普通
-	// 5/5、-thinking 3/3，但 -thinking 只回报普通 "4 Neon"（High 没了）。Neon 只有付费号能用，
-	// 所以不用查档位。只在登录态发：匿名带 49=40 会 0.2 秒回空响应。
-	if mc.Mode == 3 && cookieStr != "" {
-		inner[49] = 40
-	}
+	applyNoHangSlots(inner, mc.Mode, cookieStr != "")
 	// 媒体工具开关。填了服务端就换后端模型出图/出乐（响应里带产物引用，字节要另取）。
 	if mc.Tool > 0 {
 		inner[49] = mc.Tool
