@@ -784,6 +784,13 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	if mc.Mode == 8 {
 		applyMode8Slots(inner)
 	}
+	// 4 Neon（mode 3）同理：付费号上不带 botguard（inner[3]/[4]）就挂，inner[49]=40 绕得过去。
+	// 2026-11-30 Ultra 号同一程序交替：不带 49 普通 0/5、-thinking 0/3 全挂到超时；带 40 普通
+	// 5/5、-thinking 3/3，但 -thinking 只回报普通 "4 Neon"（High 没了）。Neon 只有付费号能用，
+	// 所以不用查档位。只在登录态发：匿名带 49=40 会 0.2 秒回空响应。
+	if mc.Mode == 3 && cookieStr != "" {
+		inner[49] = 40
+	}
 	// 媒体工具开关。填了服务端就换后端模型出图/出乐（响应里带产物引用，字节要另取）。
 	if mc.Tool > 0 {
 		inner[49] = mc.Tool
