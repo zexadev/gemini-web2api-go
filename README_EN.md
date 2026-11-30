@@ -367,7 +367,7 @@ The same request parameters get different models anonymously and signed in; the 
 | `gemini-3.6-flash-thinking` | Flash route with extended thinking; **needs a cookie** |
 | `gemini-3.5-flash-lite-thinking` | 3.5 Flash-Lite with extended thinking; **needs a cookie** |
 | `gemini-4-hydrogen-thinking` | 4 Hydrogen with extended thinking: High tier with `reasoning_content` on paid accounts, normal tier only on free accounts. **Needs a cookie** |
-| `gemini-4-neon-thinking` | 4 Neon with extended thinking (High tier), with `reasoning_content`. **Needs a PAID/Ultra account cookie**. `gemini-3.1-pro-thinking` is the legacy name |
+| `gemini-4-neon-thinking` | 4 Neon with extended thinking. **Currently answers at the normal tier**, for the same reason as Carbon (see below). **Needs a PAID/Ultra account cookie**. `gemini-3.1-pro-thinking` is the legacy name |
 | `gemini-3.8-flash-thinking` | Legacy name, same as `gemini-4-hydrogen-thinking` (`gemini-3.7-flash-thinking` is an alias) |
 | `gemini-4-argon-thinking` | Carbon with extended thinking. **Currently answers at the normal tier**: the request parameter that keeps Carbon from hanging also disables the thinking tier, and the two can't be combined yet. **Needs a PAID/Ultra account cookie** |
 | `gemini-4-argon-thinking-medium` | Carbon at the Medium thinking tier (upstream Medium, no `reasoning_content`); **needs a PAID/Ultra account cookie** (the request carries the same parameter as above; whether Medium still takes effect is unverified) |
@@ -812,7 +812,7 @@ Not hanging comes first until a way to have both is found.
 ### What about 3.1 Pro? Can I use Gemini 4 Neon?
 
 3.1 Pro's slot is now **4 Neon** (described as "Deeper analysis" in the web app). The model is `gemini-4-neon`, with
-`gemini-4-neon-thinking` for thinking (High tier, with `reasoning_content`); the old names `gemini-3.1-pro` / `-thinking` still work
+`gemini-4-neon-thinking` for thinking (currently the normal tier: on paid accounts Neon almost always hangs without the anti-hang parameter, and with it there is no High tier, same as Carbon); the old names `gemini-3.1-pro` / `-thinking` still work
 and use the same route. It needs a cookie from a paid / Ultra account, with the same condition as Carbon: the account must show
 "4 Neon" in the model picker on gemini.google.com.
 

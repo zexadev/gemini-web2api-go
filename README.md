@@ -362,7 +362,7 @@ Claude Code / Cursor 这类 MCP 客户端直接调用。
 | `gemini-3.5-flash-lite-thinking` | 3.5 Flash-Lite 开扩展思考，**要配 cookie** |
 | `gemini-4-hydrogen-thinking` | 4 Hydrogen 扩展思考，付费号是 High 档、带 `reasoning_content`；免费号只有普通档。**要配 cookie** |
 | `gemini-3.8-flash-thinking` | 旧名称，同 `gemini-4-hydrogen-thinking`（`gemini-3.7-flash-thinking` 为别名）|
-| `gemini-4-neon-thinking` | 4 Neon 扩展思考（High 档），带 `reasoning_content`。**要付费/Ultra 号 cookie**。`gemini-3.1-pro-thinking` 为旧名称 |
+| `gemini-4-neon-thinking` | 4 Neon 开扩展思考。**目前拿到的是普通档**，原因同 Carbon（见下）。**要付费/Ultra 号 cookie**。`gemini-3.1-pro-thinking` 为旧名称 |
 | `gemini-4-argon-thinking` | Carbon 开扩展思考。**目前拿到的是普通档**：让 Carbon 不卡住的那个请求参数会关掉思考档，两者暂时不能兼得。**要付费/Ultra 号 cookie** |
 | `gemini-4-argon-thinking-medium` | Carbon 的中等思考档（上游 Medium，不带 `reasoning_content`），**要付费/Ultra 号 cookie**（请求里同样带着上一条说的参数，中档还生不生效没验证）|
 | `gemini-image` | 生图（Nano Banana），产物 base64，**要配 cookie** |
@@ -886,7 +886,7 @@ Function calling 是 prompt 级实现，模型不一定每次都按格式返回�
 ### 3.1 Pro 呢？能用 Gemini 4 Neon 吗？
 
 3.1 Pro 的位置现在是 **4 Neon**（网页上描述是「Deeper analysis」）。模型名 `gemini-4-neon`，思考版 `gemini-4-neon-thinking`
-（High 档，带 `reasoning_content`）；老名字 `gemini-3.1-pro` / `-thinking` 照样能用，是同一条路由。要付费 / Ultra 号的 cookie，
+（目前拿到的是普通档：付费号上 Neon 不带那个防卡参数基本都会卡住，带了又没有 High 档，跟 Carbon 一样）；老名字 `gemini-3.1-pro` / `-thinking` 照样能用，是同一条路由。要付费 / Ultra 号的 cookie，
 条件跟 Carbon 一样：账号在 gemini.google.com 的模型选择器里能看到「4 Neon」。
 
 v4.29.0 曾把 `gemini-3.1-pro` 当成下线、直接返回 400，那时候付费号请求它被换成 3.5 Flash-Lite、清单里也还没有 Neon；
