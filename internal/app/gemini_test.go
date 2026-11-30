@@ -253,8 +253,8 @@ func TestExtractUpstreamModel(t *testing.T) {
 // （配了有效 cookie 时它是真能用的，见 availableModels 注释。）
 func TestProHiddenWithoutCookie(t *testing.T) {
 	// cookie 池此时是空的（TestMain 给的是全新临时库）
-	if _, ok := availableModels()["gemini-4-neon"]; ok {
-		t.Error("无 cookie 时不该暴露 4 Neon")
+	if _, ok := availableModels()["gemini-3.8-flash"]; ok {
+		t.Error("无 cookie 时不该暴露 3.8 Flash")
 	}
 	// inner[80]（扩展思考）只在登录态生效，匿名带上服务端静默忽略，
 	// 所以 thinking 版跟 3.1 Pro 一样不能暴露
@@ -263,13 +263,12 @@ func TestProHiddenWithoutCookie(t *testing.T) {
 			t.Errorf("无 cookie 时不该暴露 thinking 版: %s", name)
 		}
 	}
-	// 匿名可用：3.6 / 3.5-lite / 4 Hydrogen（含 3.8、3.7 两个旧名）
-	if len(availableModels()) != 5 {
-		t.Errorf("无 cookie 时应只剩 5 个模型, got %d", len(availableModels()))
+	if len(availableModels()) != 2 {
+		t.Errorf("无 cookie 时应只剩 2 个模型, got %d", len(availableModels()))
 	}
-	_, _, err := resolveModel("gemini-4-neon")
+	_, _, err := resolveModel("gemini-3.8-flash")
 	if err == nil {
-		t.Fatal("无 cookie 时选 4 Neon 应该报错")
+		t.Fatal("无 cookie 时选 3.8 Flash 应该报错")
 	}
 	// 错误信息要说清为什么、以及怎么办，不能只是 unknown model
 	if !strings.Contains(err.Error(), "cookie") ||
@@ -279,10 +278,10 @@ func TestProHiddenWithoutCookie(t *testing.T) {
 	}
 
 	withPoolCookie(t)
-	if _, ok := availableModels()["gemini-4-neon"]; !ok {
-		t.Error("配了 cookie 时应暴露 4 Neon")
+	if _, ok := availableModels()["gemini-3.8-flash"]; !ok {
+		t.Error("配了 cookie 时应暴露 3.8 Flash")
 	}
-	if _, _, err := resolveModel("gemini-4-neon"); err != nil {
+	if _, _, err := resolveModel("gemini-3.8-flash"); err != nil {
 		t.Errorf("配了 cookie 时不该报错: %v", err)
 	}
 	for _, n := range []string{"gemini-3.6-flash-thinking", "gemini-3.5-flash-lite-thinking",
@@ -356,11 +355,9 @@ func TestReplaceRetiredDefault(t *testing.T) {
 }
 
 // modelNeedsLogin 是「没 cookie 时排除哪些模型」和「#20 匿名优先要不要占号」
-// 共用的单一判据，逐个模型钉死：纯文本非思考的 3.6/3.5-lite 和 Hydrogen（含 3.8/3.7 旧名）
-// 匿名可用，其余全需登录。
+// 共用的单一判据，逐个模型钉死：纯文本非思考的 3.6/3.5-lite 匿名可用，其余全需登录。
 func TestModelNeedsLogin(t *testing.T) {
-	anon := map[string]bool{"gemini-3.6-flash": true, "gemini-3.5-flash-lite": true,
-		"gemini-4-hydrogen": true, "gemini-3.8-flash": true, "gemini-3.7-flash": true}
+	anon := map[string]bool{"gemini-3.6-flash": true, "gemini-3.5-flash-lite": true}
 	for name, mc := range Models {
 		want := !anon[name]
 		if got := modelNeedsLogin(mc); got != want {
@@ -522,5 +519,21 @@ func TestFailureReplyInLine(t *testing.T) {
 	// 短 inner（不到 32 槽）不能越界
 	if failureReplyInLine(`[["wrb.fr",null,"[null,null,null,null,[[\"rc_x\",[\"hello world hello world hello world hello world hello world\"]]]]"]]` + strings.Repeat(" ", 200)) {
 		t.Error("short inner misdetected")
+	}
+}
+
+// 匿名和登录态下同一个 mode 拿到的模型不同（2026-11-30 实测）：匿名 mode 1 固定 3.5 Flash-Lite，
+// mode 6 是网页 Auto。默认模型匿名走 Auto，flash-lite 匿名走 mode 1；带登录号时照旧。
+func TestAnonWireMode(t *testing.T) {
+	for name, want := range map[string][2]int{
+		"gemini-3.6-flash":      {6, 1},
+		"gemini-3.5-flash-lite": {1, 6},
+		"gemini-4-hydrogen":     {1, 1},
+		"gemini-4-neon":         {3, 3},
+	} {
+		mc := Models[name]
+		if got := [2]int{mc.wireMode(false), mc.wireMode(true)}; got != want {
+			t.Errorf("%s: wire mode anon/signed-in = %v, want %v", name, got, want)
+		}
 	}
 }

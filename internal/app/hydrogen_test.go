@@ -28,12 +28,8 @@ func TestHydrogenRouting(t *testing.T) {
 				mc.thinkWire() != tc.think || mc.Upstream != "4 Hydrogen" {
 				t.Fatalf("unexpected Hydrogen route: name=%s config=%+v", name, mc)
 			}
-			// 普通档匿名可用（匿名发 mode 6），思考档只在登录态生效。
-			if modelNeedsLogin(mc) != (tc.think != 1) {
-				t.Fatalf("modelNeedsLogin = %v", modelNeedsLogin(mc))
-			}
-			if want := map[int]int{1: 6, 2: 1}[tc.think]; mc.wireMode(false) != want || mc.wireMode(true) != 1 {
-				t.Fatalf("wire mode anon=%d signed-in=%d", mc.wireMode(false), mc.wireMode(true))
+			if !modelNeedsLogin(mc) {
+				t.Fatal("Hydrogen must use a signed-in account")
 			}
 			var header []interface{}
 			if err := json.Unmarshal([]byte(buildModelHeader(mc.HexID, mc.Mode, mc.thinkWire(), "test-uuid")), &header); err != nil {
@@ -61,13 +57,11 @@ func TestHydrogenCookieGateAndModelLists(t *testing.T) {
 				withPoolCookie(t)
 			}
 			for _, name := range []string{"gemini-4-hydrogen", "gemini-4-hydrogen-thinking"} {
-				// 普通档匿名也可用，只有思考档要登录。
-				wantListed := signedIn || name == "gemini-4-hydrogen"
 				_, _, err := resolveModel(name)
-				if wantListed && err != nil {
+				if signedIn && err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
-				if !wantListed && (err == nil || !strings.Contains(err.Error(), "cookie")) {
+				if !signedIn && (err == nil || !strings.Contains(err.Error(), "cookie")) {
 					t.Fatalf("%s: anonymous selection must explain cookie requirement, got %v", name, err)
 				}
 				for _, endpoint := range []struct {
@@ -83,8 +77,8 @@ func TestHydrogenCookieGateAndModelLists(t *testing.T) {
 					if w.Code != http.StatusOK {
 						t.Fatalf("%s: status %d", endpoint.path, w.Code)
 					}
-					if listed := strings.Contains(w.Body.String(), endpoint.entry); listed != wantListed {
-						t.Errorf("%s lists %s = %v, want %v", endpoint.path, name, listed, wantListed)
+					if listed := strings.Contains(w.Body.String(), endpoint.entry); listed != signedIn {
+						t.Errorf("%s lists %s = %v, want %v", endpoint.path, name, listed, signedIn)
 					}
 				}
 			}
