@@ -316,7 +316,8 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 	inner[59] = reqUUID
 	inner[61] = []interface{}{}
 	inner[68] = 1
-	inner[79] = mc.Mode
+	mode := mc.wireMode(conv.isLogin) // 匿名续接也带 /app 拿的 session cookie，不能拿 cookie 非空判登录
+	inner[79] = mode
 	tw := mc.thinkWire()
 	inner[80] = tw
 	inner[91] = 0
@@ -324,6 +325,7 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 	if tw != thinkingNormal {
 		inner[96] = 1
 	}
+	applyNoHangSlots(inner, mc.Mode, conv.isLogin)
 
 	innerJSON, _ := json.Marshal(inner)
 	outerJSON, _ := json.Marshal([]interface{}{nil, string(innerJSON)})
@@ -340,7 +342,7 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 
 	geminiHeaders := buildGeminiHeaders(conv.cookie, conv.sapisid, mc.HexID)
 	setAuthUserHeaders(geminiHeaders, conv.authuser)
-	geminiHeaders["x-goog-ext-525001261-jspb"] = buildModelHeader(mc.HexID, mc.Mode, mc.thinkWire(), uuid.NewString())
+	geminiHeaders["x-goog-ext-525001261-jspb"] = buildModelHeader(mc.HexID, mode, mc.thinkWire(), uuid.NewString())
 	geminiHeaders["x-goog-ext-525005358-jspb"] = fmt.Sprintf(`["%s",1]`, reqUUID)
 
 	reqid := time.Now().UnixNano() % 1000000
