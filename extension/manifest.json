@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "定时把浏览器里 gemini.google.com 的登录 cookie 推送到你自己部署的 gemini-web2api-go。",
   "permissions": ["cookies", "alarms", "storage"],
-  "host_permissions": ["https://*.google.com/*"],
+  "host_permissions": ["https://*.google.com/*", "http://google.com/*"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": {
     "service_worker": "background.js",
