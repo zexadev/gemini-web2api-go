@@ -3,6 +3,7 @@ package app
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,6 +28,8 @@ var (
 	xsrfMu    sync.Mutex
 	xsrfCache = map[string]xsrfEntry{}
 )
+
+var errMissingXSRFToken = errors.New("no SNlM0e in page (cookie expired or not signed in)")
 
 type xsrfEntry struct {
 	token   string
@@ -216,7 +219,7 @@ func fetchAppTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, er
 		return xsrfEntry{}, err
 	}
 	if e.token == "" && cookie != "" {
-		return xsrfEntry{}, fmt.Errorf("no SNlM0e in page (cookie expired or not signed in)")
+		return xsrfEntry{}, errMissingXSRFToken
 	}
 	return e, nil
 }
