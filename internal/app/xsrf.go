@@ -25,12 +25,11 @@ import (
 // 绑定，所以按 cookie 分别缓存。实测同一 token 可以复用，过期后服务端还是回 xsrf
 // 错误，调用方拿到这个错要 invalidate 再取一次。
 var (
-	xsrfMu                   sync.Mutex
-	xsrfCache                = map[string]xsrfEntry{}
-	errMissingXSRFToken      = errors.New("no SNlM0e in page (cookie expired or not signed in)")
-	errEmptyAccountCookie    = errors.New("account cookie is empty")
-	errMissingAccountSAPISID = errors.New("processSession requires SAPISID in the account cookie")
+	xsrfMu    sync.Mutex
+	xsrfCache = map[string]xsrfEntry{}
 )
+
+var errMissingXSRFToken = errors.New("no SNlM0e in page (cookie expired or not signed in)")
 
 type xsrfEntry struct {
 	token   string
@@ -87,6 +86,30 @@ func invalidateXSRF(cookie string) {
 	xsrfMu.Unlock()
 }
 
+var (
+	errEmptyAccountCookie    = errors.New("account cookie is empty")
+	errMissingAccountSAPISID = errors.New("processSession requires SAPISID in the account cookie")
+)
+
+// getGenerationXSRF keeps an available legacy token for uploads/media/history,
+// but its absence must not block processSession: that transport authenticates
+// with Cookie + SAPISIDHASH, not the legacy at form field. The actual request
+// and strict_model still validate the credentials/model. Other fetch errors
+// (redirects, 401/403, network failures) retain the existing recovery path.
+func getGenerationXSRF(cookie string, authuser int, proxyURL string, webChannel bool) (string, error) {
+	if strings.TrimSpace(cookie) == "" {
+		return "", errEmptyAccountCookie
+	}
+	if webChannel && extractSAPISID(cookie) == "" {
+		return "", errMissingAccountSAPISID
+	}
+	token, err := getXSRF(cookie, authuser, proxyURL)
+	if webChannel && errors.Is(err, errMissingXSRFToken) {
+		return "", nil
+	}
+	return token, err
+}
+
 // getXSRF 取该 cookie（第 authuser 个号）对应的 XSRF token；命中缓存且没过期就直接返回。
 // cookie 为空（匿名）时返回空串——匿名请求不需要这个字段。
 func getXSRF(cookie string, authuser int, proxyURL string) (string, error) {
@@ -110,25 +133,6 @@ func getXSRF(cookie string, authuser int, proxyURL string) (string, error) {
 	xsrfCache[key] = e
 	xsrfMu.Unlock()
 	return e.token, nil
-}
-
-// getGenerationXSRF keeps an available legacy token for uploads/media/history,
-// but its absence must not block processSession: that transport authenticates
-// with Cookie + SAPISIDHASH, not the legacy at form field. The actual request
-// and strict_model still validate the credentials/model. Other fetch errors
-// (redirects, 401/403, network failures) retain the existing recovery path.
-func getGenerationXSRF(cookie string, authuser int, proxyURL string, webChannel bool) (string, error) {
-	if strings.TrimSpace(cookie) == "" {
-		return "", errEmptyAccountCookie
-	}
-	if webChannel && extractSAPISID(cookie) == "" {
-		return "", errMissingAccountSAPISID
-	}
-	token, err := getXSRF(cookie, authuser, proxyURL)
-	if webChannel && errors.Is(err, errMissingXSRFToken) {
-		return "", nil
-	}
-	return token, err
 }
 
 // getUploadTokens 取上传要用的 Push-ID / X-Client-Pctx，跟 XSRF token 同一份缓存。
@@ -225,8 +229,21 @@ func fetchAppPage(cookie string, authuser int, proxyURL string) ([]byte, error) 
 	return body, nil
 }
 
-// fetchAppTokens 抓一次 /app 页面，把三个 token 一起抠出来。
+// fetchAppTokens retains the legacy generation requirement for SNlM0e.
 func fetchAppTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, error) {
+	e, err := fetchPageTokens(cookie, authuser, proxyURL)
+	if err != nil {
+		return xsrfEntry{}, err
+	}
+	if e.token == "" && cookie != "" {
+		return xsrfEntry{}, errMissingXSRFToken
+	}
+	return e, nil
+}
+
+// fetchPageTokens reads independent generation and upload parameters.
+// Current signed-in pages can supply upload parameters without legacy SNlM0e.
+func fetchPageTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, error) {
 	body, err := fetchAppPage(cookie, authuser, proxyURL)
 	if err != nil {
 		return xsrfEntry{}, err
@@ -234,10 +251,6 @@ func fetchAppTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, er
 	e := xsrfEntry{fetched: time.Now()}
 	if m := snlm0eRe.FindSubmatch(body); m != nil {
 		e.token = string(m[1])
-	} else if cookie != "" {
-		// Legacy requests need this token. Its absence alone does not establish
-		// that Cookie + SAPISIDHASH authentication for processSession is invalid.
-		return xsrfEntry{}, errMissingXSRFToken
 	}
 	if p := pushIDRe.FindSubmatch(body); p != nil {
 		e.pushID = string(p[1])
