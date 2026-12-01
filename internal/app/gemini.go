@@ -36,7 +36,7 @@ const (
 	// 发 mode 1 也回报 "4 Hydrogen"，不只付费号；匿名发 mode 1 回报 3.5 Flash-Lite。
 	// 来源：上游 issue #74 及公开 otAQ7b 清单样本（2026-11-13）：
 	// https://github.com/azrinaldi/gemini-stealth-bridge/blob/ace32031a4ba9576d9f1d913c996e03d9bb6d087/internal/gemini/registry_names_test.go
-	// 账号清单可能不同；匿名拿不到，所以跟 3.8 一样要登录（modelNeedsLogin 按 hexFlash38 判）。
+	// 匿名拿不稳：mode 1 回 Flash-Lite，mode 6 是 Auto、按问题挑（2026-11-30 实测），所以仍要登录。
 	hexHydrogen4 = hexFlash38
 	// 4 Argon（#35）：otAQ7b 清单里主 hex 95a4c0abcba24364、短名 Argon、代号 Argon4p0、
 	// 显示名 "4 Argon"。付费/Ultra 号专属。实测**真正选中它靠的是 MODE=8（header 下标 14 /
@@ -103,6 +103,11 @@ type ModelConfig struct {
 	// UpstreamAliases 仅用于已确认的上游改名：旧客户端名仍接受原显示名和新显示名。
 	// 显式请求新模型时不接受旧显示名，避免把尚未升级的账号当成新模型。
 	UpstreamAliases []string
+	// AnonMode >0 时，匿名请求（没带 cookie）发这个 mode 而不是 Mode。匿名和登录态下同一个 mode
+	// 拿到的模型不一样（2026-11-30 实测）：匿名 mode 1 = 3.5 Flash-Lite；匿名 mode 6 = 网页的 Auto，
+	// 按问题自己挑（"hi there" 6/6 回 4 Hydrogen，"Remember the code word … Reply only OK" 6/6 回 3.5 Flash-Lite）。
+	// 免费登录号 mode 1 和 mode 6 都回过 4 Hydrogen（只用简单问题测过）。
+	AnonMode int
 	// VideoAspect is the inner[55] aspect code for video: 16 = 16:9 (default), 17 = 9:16.
 	VideoAspect int
 	// PinAccountID forces the request onto one cookie-pool account (no fallback to
@@ -111,6 +116,14 @@ type ModelConfig struct {
 	// Cont, when set, sends this request as the next turn of an existing Gemini
 	// conversation (used for video extension: "reply to the video").
 	Cont *ConvRef
+}
+
+// wireMode 返回实际发出去的 mode（inner[79] / 模型 header 下标 14）：匿名且配了 AnonMode 时用它。
+func (mc ModelConfig) wireMode(signedIn bool) int {
+	if !signedIn && mc.AnonMode > 0 {
+		return mc.AnonMode
+	}
+	return mc.Mode
 }
 
 // ConvRef identifies the turn to continue: conversation id, the previous turn's
@@ -137,13 +150,15 @@ func (mc ModelConfig) thinkWire() int {
 // gemini-flash-lite 别名已移除：它们在服务端没有对应条目，留着只会让人
 // 以为有五种不同的模型可选。
 var Models = map[string]ModelConfig{
-	"gemini-3.6-flash":      {HexID: hexFlash36, Mode: 1, Upstream: "3.6 Flash", UpstreamAliases: []string{"4 Hydrogen"}, Desc: "Flash route: 3.5 Flash-Lite when anonymous, 4 Hydrogen when signed in"},
-	"gemini-3.5-flash-lite": {HexID: hexFlashLite, Mode: 6, Upstream: "3.5 Flash-Lite", Desc: "Fastest, lightweight"},
+	// 匿名时：mode 1 固定回 3.5 Flash-Lite，mode 6 是 Auto（按问题在 4 Hydrogen 和 3.5 Flash-Lite 之间挑）。
+	// 默认模型匿名走 Auto，至少有机会拿到 Hydrogen；flash-lite 匿名走 mode 1，名实相符。
+	"gemini-3.6-flash":      {HexID: hexFlash36, Mode: 1, AnonMode: 6, Upstream: "3.6 Flash", UpstreamAliases: []string{"4 Hydrogen"}, Desc: "Default Flash route: 4 Hydrogen when signed in; anonymously the web app's Auto (4 Hydrogen or 3.5 Flash-Lite, picked per question)"},
+	"gemini-3.5-flash-lite": {HexID: hexFlashLite, Mode: 6, AnonMode: 1, Upstream: "3.5 Flash-Lite", Desc: "Fastest, lightweight (anonymous; signed-in free accounts get 4 Hydrogen instead)"},
 	// 3.1 Pro 的位置（mode 3）现在是 4 Neon（2026-11-19 Ultra 号实测回报 "4 Neon"）。名字留着兼容老配置，
 	// 跟 gemini-4-neon 是同一条路由。11-16 那次 mode 3 在 Ultra 号上回报 3.5 Flash-Lite，当时清单里还没有 Neon。
 	"gemini-3.1-pro": {HexID: hexPro31, Mode: 3, Upstream: "3.1 Pro", UpstreamAliases: []string{"4 Neon"}, Desc: "alias of gemini-4-neon (upstream replaced 3.1 Pro with 4 Neon); needs a signed-in PAID/Ultra Google account"},
 	// 3.8 Flash：Google 把原 3.7 那个 hex 原地升级了（同 hex，服务端显示名从 3.7 变 3.8）。
-	// 现在服务端回报 "4 Hydrogen"，登录号（含免费号）都拿得到，匿名拿不到。
+	// 现在服务端回报 "4 Hydrogen"，登录号（含免费号）都拿得到。匿名没有稳定拿到它的 mode（mode 6 是 Auto）。
 	// gemini-3.7-flash 保留为别名（同 hex）。
 	"gemini-3.8-flash":  {HexID: hexFlash38, Mode: 1, Upstream: "3.8 Flash", UpstreamAliases: []string{"4 Hydrogen"}, Desc: "Legacy Flash route, now 4 Hydrogen; needs a signed-in Google account"},
 	"gemini-3.7-flash":  {HexID: hexFlash38, Mode: 1, Upstream: "3.8 Flash", UpstreamAliases: []string{"4 Hydrogen"}, Desc: "alias of gemini-3.8-flash (same route, now 4 Hydrogen)"},
@@ -168,7 +183,7 @@ var Models = map[string]ModelConfig{
 	// 实测 Ultra 号回报 "4 Hydrogen High"；免费号回报普通 "4 Hydrogen"（没有 High 档）。
 	"gemini-4-hydrogen-thinking": {HexID: hexHydrogen4, Mode: 1, Thinking: true, Upstream: "4 Hydrogen", Desc: "4 Hydrogen with extended thinking (High tier on paid accounts; free accounts get the normal tier); needs a signed-in cookie"},
 	// 4 Neon + 扩展思考：实测回报 "4 Neon High"，思考链走 [4][0][37][0][0]。
-	"gemini-4-neon-thinking": {HexID: hexNeon4, Mode: 3, Thinking: true, Upstream: "4 Neon", UpstreamAliases: []string{"3.1 Pro"}, Desc: "4 Neon with extended thinking (High tier); needs a signed-in PAID/Ultra account"},
+	"gemini-4-neon-thinking": {HexID: hexNeon4, Mode: 3, Thinking: true, Upstream: "4 Neon", UpstreamAliases: []string{"3.1 Pro"}, Desc: "4 Neon with extended thinking; currently answers at the normal tier (the request slot that stops Neon from hanging disables High); needs a signed-in PAID/Ultra account"},
 	// 4 Argon + 扩展思考：Mode=8（选 Argon）+ inner[80]=2（上游现在把这档叫 "High"）。
 	// 实测回报 "4 Argon High" 且带思考链（硬题 985 字符，走既有 [4][0][37][0][0] 路径，
 	// 无需改抽取代码）→ 映射成 reasoning_content。付费/Ultra 专属。
@@ -198,13 +213,11 @@ func hasCookie() bool {
 }
 
 // modelNeedsLogin 判断一个模型是否必须登录态才真正生效。匿名请求这批会被服务端
-// 静默降级：3.1 Pro / 3.8 Flash → 3.5 Flash-Lite；思考链消失；媒体工具变成一句
-// "Are you signed in?" 文本。是「没 cookie 时排除哪些模型」和「#20 匿名优先要不要
-// 占一个 cookie 账号」共用的单一判据。
+// 静默换成别的模型、思考链消失、媒体工具变成一句 "Are you signed in?" 文本。是
+// 「没 cookie 时排除哪些模型」和「#20 匿名优先要不要占一个 cookie 账号」共用的单一判据。
 //
-// 按 HexID + Thinking + Tool 判，跟旧的按模型名（3.1-pro/3.8-flash/3.7-flash）判
-// 逐模型核对等价：那三个正名的 HexID 就是 hexPro31 / hexFlash38，其余登录模型都被
-// Thinking 或 Tool 覆盖。
+// 按 HexID + Thinking + Tool 判：Hydrogen 和付费档的 hex（Pro/Neon/Carbon）一律要登录，
+// 其余登录模型都被 Thinking 或 Tool 覆盖。
 func modelNeedsLogin(mc ModelConfig) bool {
 	return mc.HexID == hexPro31 || mc.HexID == hexFlash38 || mc.HexID == hexArgon4 || mc.HexID == hexNeon4 || mc.Thinking || mc.ThinkWire > 0 || mc.Tool > 0
 }
@@ -215,6 +228,38 @@ func modelNeedsLogin(mc ModelConfig) bool {
 // 池里有号就用号）。
 func anonFirstEligible(mc ModelConfig, hasAttachment bool) bool {
 	return rtCfg().AnonFirst && !hasAttachment && !modelNeedsLogin(mc)
+}
+
+// applyMode8Slots：4 Argon（mode 8）按浏览器 processSession 抓包补齐槽位（protobuf 字段 N == inner[N-1]，
+// 2026-11-09 实测）。不补的话付费号上请求会挂起没有回应。BotGuard 槽位 inner[3]/[4] 留空。
+//
+// 起作用的是 inner[49]=40（2026-11-16 Ultra 号，同一程序逐槽交替实测）：带它 15/15 成功，
+// 只带另外 7 个槽 0/3，什么都不带 9/27。代价是它会关掉思考档——带它时 -thinking 回报普通
+// "4 Carbon"，不带才回 "4 Carbon High"。两者怎么兼得要浏览器选 High 时的上行帧才能对，
+// 现在先保证不挂。其余 7 个槽照抓包保留，单独测过无害。
+func applyMode8Slots(inner []interface{}) {
+	inner[6] = []interface{}{1}
+	inner[30] = []interface{}{}
+	inner[49] = 40
+	inner[68] = 2
+	inner[83] = 1
+	inner[91] = 1
+	inner[96] = 1
+	inner[98] = 1
+}
+
+// applyNoHangSlots 给付费号容易挂起的 mode 补槽，signedIn 为真表示这次带登录 cookie。
+func applyNoHangSlots(inner []interface{}, mode int, signedIn bool) {
+	if mode == 8 {
+		applyMode8Slots(inner)
+	}
+	// 4 Neon（mode 3）同理：付费号上不带 botguard（inner[3]/[4]）就挂，inner[49]=40 绕得过去。
+	// 2026-11-30 Ultra 号同一程序交替：不带 49 普通 0/5、-thinking 0/3 全挂到超时；带 40 普通
+	// 5/5、-thinking 3/3，但 -thinking 只回报普通 "4 Neon"（High 没了）。Neon 只有付费号能用，
+	// 所以不用查档位。只在登录态发：匿名带 49=40 会 0.2 秒回空响应。
+	if mode == 3 && signedIn {
+		inner[49] = 40
+	}
 }
 
 // temporaryChatEligible 判断这次请求该不该走网页端原生「临时对话」（inner[45]=1，#34）。
@@ -746,7 +791,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	inner[59] = reqUUID
 	inner[61] = []interface{}{}
 	inner[68] = 1
-	inner[79] = mc.Mode
+	mode := mc.wireMode(cookieStr != "")
+	inner[79] = mode
 	tw := mc.thinkWire()
 	inner[80] = tw
 	inner[91] = 0
@@ -754,27 +800,14 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	if tw != thinkingNormal {
 		inner[96] = 1
 	}
-	// 4 Argon（mode 8）：按浏览器 processSession 抓包补齐槽位（protobuf 字段 N == inner[N-1]，
-	// 2026-11-09 实测）。不补的话付费号上请求会挂起没有回应。BotGuard 槽位 inner[3]/[4] 留空。
-	//
-	// 起作用的是 inner[49]=40（2026-11-16 Ultra 号，同一程序逐槽交替实测）：带它 15/15 成功，
-	// 只带另外 7 个槽 0/3，什么都不带 9/27。代价是它会关掉思考档——带它时 -thinking 回报普通
-	// "4 Carbon"，不带才回 "4 Carbon High"。两者怎么兼得要浏览器选 High 时的上行帧才能对，
-	// 现在先保证不挂。其余 7 个槽照抓包保留，单独测过无害。
-	if mc.Mode == 8 {
-		inner[6] = []interface{}{1}
-		inner[30] = []interface{}{}
-		inner[49] = 40
-		inner[68] = 2
-		inner[83] = 1
-		inner[91] = 1
-		inner[96] = 1
-		inner[98] = 1
-	}
+	applyNoHangSlots(inner, mc.Mode, cookieStr != "")
 	// 媒体工具开关。填了服务端就换后端模型出图/出乐（响应里带产物引用，字节要另取）。
 	if mc.Tool > 0 {
 		inner[49] = mc.Tool
 	}
+	// 带 49=40 时 inner[45] 临时对话不生效（2026-11-30 Ultra 号：49=40 成功 16 次，会话列表多出 16 条；
+	// 不带 49 的成功请求一条没留），自动删会话不能再以「临时对话开着」为由跳过。
+	tempChatHolds := temporaryChatEligible() && inner[49] != 40
 	// 视频还要在 inner[55] 指定画幅比例：[[16]]=16:9，[[17]]=9:16（抓包）。
 	if mc.Tool == toolVideo {
 		aspect := 16
@@ -808,7 +841,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	body := buildBody(xsrfToken)
 
 	// 抓包里 header 下标 16 和 inner[59] 是两个不同的 uuid，各生成各的。
-	modelHeader := buildModelHeader(mc.HexID, mc.Mode, mc.thinkWire(), uuid.NewString())
+	modelHeader := buildModelHeader(mc.HexID, mode, mc.thinkWire(), uuid.NewString())
 	sessionHeader := fmt.Sprintf(`["%s",1]`, reqUUID)
 
 	geminiHeaders := buildGeminiHeaders(cookieStr, sapisid, mc.HexID)
@@ -861,7 +894,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	useWC := rtCfg().WebChannel
 	wcReq := wcRequest{
 		Inner: wcInnerWithoutPrompt(inner), Prompt: prompt,
-		HexID: mc.HexID, Mode: mc.Mode, Think: mc.thinkWire(),
+		HexID: mc.HexID, Mode: mode, Think: mc.thinkWire(),
 		Cookie: cookieStr, SAPISID: sapisid, AuthUser: authUser,
 	}
 	for attempt := 0; attempt < rtCfg().RetryAttempts; attempt++ {
@@ -1032,7 +1065,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		//
 		// 临时对话（#34）生效时跳过：那条压根没进会话列表，删它是多发一次 RPC 删空气。
 		// 这正是临时对话比 create-then-delete 省的那一次出站请求。
-		if rtCfg().AutoDeleteConversation && !temporaryChatEligible() && cookieStr != "" && xsrfToken != "" {
+		//
+		// 开了临时对话却被 49=40 废掉时也删：用户要的是「不留会话」，没开 auto_delete 也照删。
+		if (rtCfg().AutoDeleteConversation || temporaryChatEligible()) && !tempChatHolds && cookieStr != "" && xsrfToken != "" {
 			if cid := extractConversationID(string(raw)); cid != "" {
 				go deleteConversation(cid, cookieStr, sapisid, xsrfToken, proxyURL, authUser)
 			}

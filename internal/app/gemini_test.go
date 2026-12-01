@@ -521,3 +521,19 @@ func TestFailureReplyInLine(t *testing.T) {
 		t.Error("short inner misdetected")
 	}
 }
+
+// 匿名和登录态下同一个 mode 拿到的模型不同（2026-11-30 实测）：匿名 mode 1 固定 3.5 Flash-Lite，
+// mode 6 是网页 Auto。默认模型匿名走 Auto，flash-lite 匿名走 mode 1；带登录号时照旧。
+func TestAnonWireMode(t *testing.T) {
+	for name, want := range map[string][2]int{
+		"gemini-3.6-flash":      {6, 1},
+		"gemini-3.5-flash-lite": {1, 6},
+		"gemini-4-hydrogen":     {1, 1},
+		"gemini-4-neon":         {3, 3},
+	} {
+		mc := Models[name]
+		if got := [2]int{mc.wireMode(false), mc.wireMode(true)}; got != want {
+			t.Errorf("%s: wire mode anon/signed-in = %v, want %v", name, got, want)
+		}
+	}
+}
