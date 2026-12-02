@@ -668,6 +668,10 @@ func classifyError(errStr string) string {
 	switch {
 	case errStr == "":
 		return ""
+	case strings.Contains(errStr, "unparseable tool_call"):
+		// 上游有内容，但模型写的工具调用 JSON 修过也解析不了。放在前面：括号里的 JSON
+		// 错误文本是任意的，别让它撞上后面的关键词。
+		return "bad_tool_output"
 	case strings.Contains(errStr, "no content frame"), strings.Contains(errStr, "failure reply"):
 		// 上游返回 200 但一个内容帧都没有。实测是瞬时拒绝，隔几分钟自行恢复，
 		// 跟频率/并发/累积次数都无关，重试即可。

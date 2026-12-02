@@ -473,6 +473,7 @@ func TestClassifyError(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
 		{"", ""},
 		{"upstream returned no content frame (raw 381 bytes)", "upstream_rejected"},
+		{"upstream reply had only an unparseable tool_call block (tool_call body 21 bytes: invalid character 'x' at offset 13; raw 5000 bytes)", "bad_tool_output"},
 		{"direct IP slot full: rpm limit reached (configure proxies to scale)", "rate_limited_local"},
 		{"all proxy slots full: rph limit reached", "rate_limited_local"},
 		{"upstream HTTP 302: <HTML><HEAD><meta ...", "blocked_sorry"},
