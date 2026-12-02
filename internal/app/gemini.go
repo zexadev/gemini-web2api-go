@@ -248,10 +248,20 @@ func applyMode8Slots(inner []interface{}) {
 	inner[98] = 1
 }
 
-// applyNoHangSlots 给付费号容易挂起的 mode 补槽，signedIn 为真表示这次带登录 cookie。
-func applyNoHangSlots(inner []interface{}, mode int, signedIn bool) {
+// applyNoHangSlots 给付费号容易挂起的 mode 补槽。signedIn 为真表示这次带登录 cookie，
+// paid 为真表示查到这个号是付费档（jSf9Qc 档位 > 1，见 tier.go），tw 是思考档（header 下标 15）。
+func applyNoHangSlots(inner []interface{}, mode int, signedIn, paid bool, tw int) {
 	if mode == 8 {
 		applyMode8Slots(inner)
+	}
+	// 付费号的 mode 1（4 Hydrogen）/ mode 6（付费号上是 Auto，实测也回报 4 Hydrogen）不带
+	// botguard 时会时不时挂起（#118）。2026-12-02 Ultra 号新旧两版同窗交替各 5 次：不带 49
+	// Hydrogen 一次拖到 48 秒、mode 6 一次 60 秒超时另两次 37 / 48 秒；带 40 全部 5-9 秒。
+	// 看图请求不带 49 这轮 5/5 正常，但它走的也是 mode 1，一并补上。
+	// 思考档不补：不带 49 的 Hydrogen High 这轮 5/5、11-30 3/3 都没挂，带了反而回报普通档。
+	// 免费号不补：免费号不带 49 正常，补了只会让临时对话失效。档位查不到按免费号处理。
+	if signedIn && paid && (mode == 1 || mode == 6) && tw == thinkingNormal {
+		inner[49] = 40
 	}
 	// 4 Neon（mode 3）同理：付费号上不带 botguard（inner[3]/[4]）就挂，inner[49]=40 绕得过去。
 	// 2026-11-30 Ultra 号同一程序交替：不带 49 普通 0/5、-thinking 0/3 全挂到超时；带 40 普通
@@ -795,7 +805,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	if tw != thinkingNormal {
 		inner[96] = 1
 	}
-	applyNoHangSlots(inner, mc.Mode, cookieStr != "")
+	applyNoHangSlots(inner, mc.Mode, cookieStr != "",
+		cookieStr != "" && paidAccount(cookieStr, sapisid, xsrfToken, proxyURL, authUser), tw)
 	// 媒体工具开关。填了服务端就换后端模型出图/出乐（响应里带产物引用，字节要另取）。
 	if mc.Tool > 0 {
 		inner[49] = mc.Tool
