@@ -2,6 +2,22 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 4.33.1
+
+### 修复
+
+- **付费号请求 4 Neon 经常挂起**：付费号上网页会带一个按问题现算的校验 token，我们发不了，Neon 请求大多挂到超时。
+  现在登录态请求 Neon 时多发一个请求参数（跟 4 Carbon 已经在用的同一个）绕过去。同号同时段交替实测：改后 8/8 成功、
+  每次 11 秒内返回；改前 8 次里挂了 3 次。**代价：`gemini-4-neon-thinking` 目前只能拿到普通档、没有 High**，跟
+  `gemini-4-argon-thinking` 一样。
+- **开了 `multi_turn` 时 4 Carbon / 4 Neon 照样挂**：多轮续接的请求漏了上面那组参数，现在跟单轮一致。
+- **4 Carbon / 4 Neon 开着临时对话也会在账号里留会话**：上面那个参数会让临时对话失效。现在这种情况下自动删掉这条会话，
+  只要开了 `temporary_chat` 或 `auto_delete_conversation` 其中一个就会删。
+- **匿名请求拿到的模型跟名字对不上**：匿名时同一个模型编号拿到的模型跟登录态不同，`gemini-3.6-flash` 匿名实际拿到
+  3.5 Flash-Lite、`gemini-3.5-flash-lite` 匿名反而拿到 4 Hydrogen。现在匿名请求改发匿名下对应的编号：`gemini-3.6-flash`
+  走网页的 Auto（按问题在 4 Hydrogen 和 3.5 Flash-Lite 之间挑），`gemini-3.5-flash-lite` 固定 3.5 Flash-Lite。
+  `gemini-4-hydrogen` 仍然要登录。匿名多轮续接同样生效。
+
 ## 4.33.0
 
 ### 新增
