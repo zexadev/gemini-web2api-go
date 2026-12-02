@@ -181,14 +181,16 @@ func callGemini(prompt, latest string, mc ModelConfig, tools []map[string]interf
 		return "", nil, res, fmt.Errorf("upstream returned no content frame (raw %d bytes)", len(res.Raw))
 	}
 	var toolCalls []ToolCall
+	var dropped string
 	if len(tools) > 0 {
-		text, toolCalls = parseToolCalls(text)
+		text, toolCalls, dropped = parseToolCallsDiag(text)
 	}
 	// 回复只有一个解析不了的 ```tool_call``` 围栏（JSON 写坏 / 没有工具名）时，
 	// parseToolCalls 剥掉围栏后正文为空、也没有调用。跟 callGeminiConv 一样报错，
 	// 不能回 200 + content:null 且不带 tool_calls —— 客户端看不出请求其实失败了。
+	// raw 是整个上游流的字节数（每帧带累积全文），围栏本身的长度和坏法看 dropped。
 	if text == "" && len(toolCalls) == 0 {
-		return "", nil, res, fmt.Errorf("upstream reply had only an unparseable tool_call block (raw %d bytes)", len(res.Raw))
+		return "", nil, res, fmt.Errorf("upstream reply had only an unparseable tool_call block (%s; raw %d bytes)", dropped, len(res.Raw))
 	}
 	return text, toolCalls, res, nil
 }

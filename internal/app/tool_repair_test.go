@@ -68,11 +68,31 @@ func TestParseToolCallsRepairStillRejectsBroken(t *testing.T) {
 
 func TestRepairToolJSONLeavesValidJSONUnchanged(t *testing.T) {
 	for _, s := range []string{
-		`{"name":"a","arguments":{"s":"x\ny\t\"q\" \\ \/ é [cite: 1]"}}`,
+		`{"name":"a","arguments":{"s":"x\ny\t\"q\" \\ \/ ` + `\` + `u00e9 [cite: 1]"}}`, // \u 转义要原样保留
 		`{"a":[1,2,{"b":null}],"c":true}`,
 	} {
 		if got := repairToolJSON(s); got != s {
 			t.Errorf("repairToolJSON(%q) = %q", s, got)
 		}
+	}
+}
+
+// 丢弃原因只带长度和错误位置，不带围栏正文。
+func TestParseToolCallsDiagReportsDropReason(t *testing.T) {
+	_, _, why := parseToolCallsDiag("```tool_call\n{\"name\":\"a\" \"secret\"}\n```")
+	if !strings.Contains(why, "tool_call body 21 bytes") || !strings.Contains(why, "at offset") || strings.Contains(why, "secret") {
+		t.Errorf("语法错：%q", why)
+	}
+	_, _, why = parseToolCallsDiag("```tool_call\n{\"arguments\":{}}\n```")
+	if why != "tool_call body 16 bytes: no tool name" {
+		t.Errorf("无工具名：%q", why)
+	}
+	_, _, why = parseToolCallsDiag("```tool_call\nnull\n```")
+	if why != "tool_call body 4 bytes: not a JSON object" {
+		t.Errorf("null：%q", why)
+	}
+	_, calls, why := parseToolCallsDiag("```tool_call\n{\"name\":\"a\"}\n```")
+	if why != "" || len(calls) != 1 {
+		t.Errorf("正常围栏：why=%q calls=%d", why, len(calls))
 	}
 }

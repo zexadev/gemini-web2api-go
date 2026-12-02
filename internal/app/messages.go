@@ -405,6 +405,15 @@ func toolFenceEnd(s string, final bool) (body, next int, ok bool) {
 // 围栏内不强求前后换行——模型有时吐 ```tool_call\n{...}\n```、有时一行内；内容交给
 // JSON 解析。闭合位置见 toolFenceEnd。解析不出的围栏也从正文里去掉，未闭合的原样留下。
 func parseToolCalls(text string) (string, []ToolCall) {
+	text, calls, _ := parseToolCallsDiag(text)
+	return text, calls
+}
+
+// parseToolCallsDiag 同 parseToolCalls，另外返回最后一个被丢弃的围栏为什么被丢：
+// 围栏体长度 + JSON 错误（带偏移）或「没有工具名」，不含围栏正文。没丢过围栏时为空。
+// 回复只剩坏围栏时拿它拼进报错，才分得清是哪种坏法（#121）。
+func parseToolCallsDiag(text string) (string, []ToolCall, string) {
+	var dropped string
 	var toolCalls []ToolCall
 	var clean strings.Builder
 	rest := text
@@ -420,12 +429,15 @@ func parseToolCalls(text string) (string, []ToolCall) {
 		}
 		clean.WriteString(rest[:i])
 		rest = after[next:]
-		raw := decodeToolCallBody(strings.TrimSpace(after[:body]))
+		bodyText := strings.TrimSpace(after[:body])
+		raw, err := decodeToolCallBody(bodyText)
 		if raw == nil {
+			dropped = fmt.Sprintf("tool_call body %d bytes: %s", len(bodyText), jsonErrDetail(err))
 			continue
 		}
 		name := toolCallName(raw)
 		if name == "" {
+			dropped = fmt.Sprintf("tool_call body %d bytes: no tool name", len(bodyText))
 			continue
 		}
 		toolCalls = append(toolCalls, ToolCall{
@@ -438,21 +450,35 @@ func parseToolCalls(text string) (string, []ToolCall) {
 		})
 	}
 	clean.WriteString(rest)
-	return strings.TrimSpace(clean.String()), toolCalls
+	return strings.TrimSpace(clean.String()), toolCalls, dropped
 }
 
 // decodeToolCallBody 解析围栏体。先严格解析；失败了才按 repairToolJSON 修一遍再解析一次，
-// 所以本来就合法的 JSON 一个字节都不会被改。两次都不行返回 nil。
-func decodeToolCallBody(body string) map[string]interface{} {
+// 所以本来就合法的 JSON 一个字节都不会被改。两次都不行返回 nil 和严格解析的错误
+// （原文的错位置，比修过之后的更好对照）；body 是 null 等非对象时错误为 nil。
+func decodeToolCallBody(body string) (map[string]interface{}, error) {
 	var raw map[string]interface{}
-	if err := json.Unmarshal([]byte(body), &raw); err == nil && raw != nil {
-		return raw
+	strictErr := json.Unmarshal([]byte(body), &raw)
+	if strictErr == nil && raw != nil {
+		return raw, nil
 	}
 	raw = nil
 	if err := json.Unmarshal([]byte(repairToolJSON(body)), &raw); err == nil && raw != nil {
-		return raw
+		return raw, nil
 	}
-	return nil
+	return nil, strictErr
+}
+
+// jsonErrDetail 把 JSON 错误写成一行，语法错带上字节偏移。
+func jsonErrDetail(err error) string {
+	if err == nil {
+		return "not a JSON object"
+	}
+	var se *json.SyntaxError
+	if errors.As(err, &se) {
+		return fmt.Sprintf("%s at offset %d", se.Error(), se.Offset)
+	}
+	return err.Error()
 }
 
 // citeMarkerRe 匹配网页端的引用标记：[cite_start] / [cite_end] / [cite: 1, 2]。
