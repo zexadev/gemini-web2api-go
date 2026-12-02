@@ -3,6 +3,7 @@ package app
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,6 +28,8 @@ var (
 	xsrfMu    sync.Mutex
 	xsrfCache = map[string]xsrfEntry{}
 )
+
+var errMissingXSRFToken = errors.New("no SNlM0e in page (cookie expired or not signed in)")
 
 type xsrfEntry struct {
 	token   string
@@ -81,6 +84,30 @@ func invalidateXSRF(cookie string) {
 		delete(xsrfCache, xsrfKey(cookie, n))
 	}
 	xsrfMu.Unlock()
+}
+
+var (
+	errEmptyAccountCookie    = errors.New("account cookie is empty")
+	errMissingAccountSAPISID = errors.New("processSession requires SAPISID in the account cookie")
+)
+
+// getGenerationXSRF keeps an available legacy token for uploads/media/history,
+// but its absence must not block processSession: that transport authenticates
+// with Cookie + SAPISIDHASH, not the legacy at form field. The actual request
+// and strict_model still validate the credentials/model. Other fetch errors
+// (redirects, 401/403, network failures) retain the existing recovery path.
+func getGenerationXSRF(cookie string, authuser int, proxyURL string, webChannel bool) (string, error) {
+	if strings.TrimSpace(cookie) == "" {
+		return "", errEmptyAccountCookie
+	}
+	if webChannel && extractSAPISID(cookie) == "" {
+		return "", errMissingAccountSAPISID
+	}
+	token, err := getXSRF(cookie, authuser, proxyURL)
+	if webChannel && errors.Is(err, errMissingXSRFToken) {
+		return "", nil
+	}
+	return token, err
 }
 
 // getXSRF 取该 cookie（第 authuser 个号）对应的 XSRF token；命中缓存且没过期就直接返回。
@@ -202,8 +229,21 @@ func fetchAppPage(cookie string, authuser int, proxyURL string) ([]byte, error) 
 	return body, nil
 }
 
-// fetchAppTokens 抓一次 /app 页面，把三个 token 一起抠出来。
+// fetchAppTokens retains the legacy generation requirement for SNlM0e.
 func fetchAppTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, error) {
+	e, err := fetchPageTokens(cookie, authuser, proxyURL)
+	if err != nil {
+		return xsrfEntry{}, err
+	}
+	if e.token == "" && cookie != "" {
+		return xsrfEntry{}, errMissingXSRFToken
+	}
+	return e, nil
+}
+
+// fetchPageTokens reads independent generation and upload parameters.
+// Current signed-in pages can supply upload parameters without legacy SNlM0e.
+func fetchPageTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, error) {
 	body, err := fetchAppPage(cookie, authuser, proxyURL)
 	if err != nil {
 		return xsrfEntry{}, err
@@ -211,9 +251,6 @@ func fetchAppTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, er
 	e := xsrfEntry{fetched: time.Now()}
 	if m := snlm0eRe.FindSubmatch(body); m != nil {
 		e.token = string(m[1])
-	} else if cookie != "" {
-		// 带 cookie 却拿不到 token = cookie 已失效被当成匿名。匿名本就没这字段，不算错。
-		return xsrfEntry{}, fmt.Errorf("no SNlM0e in page (cookie expired or not signed in)")
 	}
 	if p := pushIDRe.FindSubmatch(body); p != nil {
 		e.pushID = string(p[1])
