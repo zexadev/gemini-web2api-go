@@ -2,7 +2,9 @@ package app
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -11,9 +13,27 @@ import (
 	"unicode/utf8"
 )
 
-// Bounds for inline JSON input, not Gemini account quotas or context limits.
-const maxFileBytes = 100 * 1024 * 1024
-const maxAttachmentBytes = 100 * 1024 * 1024
+// 内联附件的网关限制，跟 Gemini 账号额度、上下文上限无关。
+// base64 在 JSON 里要先解析、再解码、再复制进上传缓冲，内存占用是附件大小的好几倍，所以总量卡 50 MiB，
+// 跟单个视频上限一致。
+const maxFileBytes = 50 * 1024 * 1024
+const maxAttachmentBytes = 50 * 1024 * 1024
+
+// maxRequestBodyBytes 是 /v1 和 /v1beta 请求体的读取上限：50 MiB 附件 base64 后约 67 MiB，再留文本余量。
+const maxRequestBodyBytes = 80 * 1024 * 1024
+
+// readAPIBody 按 maxRequestBodyBytes 读请求体，超限返回 413。
+func readAPIBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			return nil, http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d MiB", maxRequestBodyBytes>>20)
+		}
+		return nil, http.StatusBadRequest, err
+	}
+	return body, 0, nil
+}
 const maxAttachmentFiles = 10
 
 // Chat uses {type:file,file:{filename,file_data}}; Responses uses input_file.
@@ -59,14 +79,14 @@ func materializeDocument(part map[string]interface{}, idx int) (pendingUpload, e
 		payload = payload[comma+1:]
 	}
 	if len(payload) > base64.StdEncoding.EncodedLen(maxFileBytes) {
-		return fail("exceeds the 100 MiB inline file limit")
+		return fail(fmt.Sprintf("exceeds the %d MiB inline file limit", maxFileBytes>>20))
 	}
 	data, err := base64.StdEncoding.Strict().DecodeString(payload)
 	if err != nil {
 		return fail("invalid base64 file_data")
 	}
 	if len(data) == 0 || len(data) > maxFileBytes {
-		return fail("expected a nonempty file within the 100 MiB inline file limit")
+		return fail(fmt.Sprintf("expected a nonempty file within the %d MiB inline file limit", maxFileBytes>>20))
 	}
 	mt, err := resolveFileMIME(name, declared, data)
 	if err != nil {

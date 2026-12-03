@@ -248,7 +248,7 @@ There is also an unauthenticated health check at `GET /` returning `{"status":"o
 
 Chat Completions accepts `file`; Responses accepts `input_file`. Documents (including PDF, Word, Excel and PowerPoint), text/code, archives and audio are uploaded with their original bytes and filenames, without extraction, transcoding or embedding in the prompt. The gateway does not reject file extensions; whether a format can be analyzed is determined by Gemini. A signed-in account is required. Supply raw base64 or a base64 data URL. Optional `mime_type` is supported; otherwise the type is inferred from the filename and content. `file_id` / `file_url` are not supported.
 
-Local JSON limits: 10 attachments per request across all messages and types, 100 MiB total decoded attachment bytes, and 100 MiB per `file`. Existing `image_url` / `video_url` inputs retain their 12 MiB / 50 MiB per-item limits. These are gateway limits; Gemini account, format and context limits still apply. Chat also accepts `input_audio: {format: "wav" | "mp3", data: "<base64>"}`.
+Local JSON limits: 10 attachments per request across all messages and types, 50 MiB total decoded attachment bytes, and 50 MiB per `file`. Existing `image_url` / `video_url` inputs retain their 12 MiB / 50 MiB per-item limits. These are gateway limits; Gemini account, format and context limits still apply. Chat also accepts `input_audio: {format: "wav" | "mp3", data: "<base64>"}`.
 
 Gemini-format `inlineData` accepts general file MIME types with an optional `displayName`; a filename is inferred from MIME when omitted. Remote `fileData` remains image/video only; use `inlineData` for other types. This project does not implement Google's Files API.
 

@@ -49,7 +49,7 @@ func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendin
 		}
 		totalBytes += len(file.Data)
 		if totalBytes > maxAttachmentBytes {
-			return fmt.Errorf("attachments exceed the 100 MiB total inline limit")
+			return fmt.Errorf("attachments exceed the %d MiB total inline limit", maxAttachmentBytes>>20)
 		}
 		out = append(out, file)
 		return nil

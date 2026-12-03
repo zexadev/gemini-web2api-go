@@ -244,7 +244,7 @@ docker 里就写 `http://host.docker.internal:8083` 或容器名），密钥填 
 
 Chat Completions 支持 `file`，Responses 支持 `input_file`。文档（如 PDF、Word、Excel、PowerPoint）、文本/代码、压缩包及音频均保留原始字节和文件名，通过 Gemini 上传接口发送；不提取、转码或拼入正文。网关不再按文件扩展名拒绝输入，具体格式能否分析由 Gemini 决定。需要登录账号。支持原始 base64 或 base64 data URL；可选 `mime_type`，未声明时按文件名及内容推断。`file_id` / `file_url` 尚不支持。
 
-本地 JSON 输入限制：每个请求最多 10 个附件（图片、视频、文件和音频合计，跨消息计算），解码后的附件合计最多 100 MiB，单个 `file` 最多 100 MiB。原有 `image_url` / `video_url` 分别沿用单张 12 MiB / 单个视频 50 MiB 上限；这些是网关限制，Gemini 的账号、格式及上下文限制仍适用。Chat 也支持 `input_audio: {format: "wav" | "mp3", data: "<base64>"}`。
+本地 JSON 输入限制：每个请求最多 10 个附件（图片、视频、文件和音频合计，跨消息计算），解码后的附件合计最多 50 MiB，单个 `file` 最多 50 MiB。原有 `image_url` / `video_url` 分别沿用单张 12 MiB / 单个视频 50 MiB 上限；这些是网关限制，Gemini 的账号、格式及上下文限制仍适用。Chat 也支持 `input_audio: {format: "wav" | "mp3", data: "<base64>"}`。
 
 Gemini 格式接口的 `inlineData` 支持通用文件 MIME 类型，可选 `displayName` 保留文件名，缺省时按 MIME 生成文件名。非图片/视频的远程 `fileData` 请改传 `inlineData`；本项目没有实现 Google Files API。
 

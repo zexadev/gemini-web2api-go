@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -235,9 +234,9 @@ func recordRequest(endpoint, model, prompt, response string, res *StreamResult, 
 }
 
 func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
+	body, status, err := readAPIBody(w, r)
 	if err != nil {
-		writeJSON(w, 400, map[string]interface{}{"error": map[string]string{"message": err.Error()}})
+		writeJSON(w, status, map[string]interface{}{"error": map[string]string{"message": err.Error()}})
 		return
 	}
 	var req map[string]interface{}
@@ -467,9 +466,9 @@ func remainingOf(full, emitted string) string {
 
 // handleResponses implements OpenAI's /v1/responses (Codex CLI format).
 func handleResponses(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
+	body, status, err := readAPIBody(w, r)
 	if err != nil {
-		writeJSON(w, 400, map[string]interface{}{"error": map[string]string{"message": err.Error()}})
+		writeJSON(w, status, map[string]interface{}{"error": map[string]string{"message": err.Error()}})
 		return
 	}
 	var req map[string]interface{}

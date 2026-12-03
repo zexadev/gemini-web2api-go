@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -171,5 +172,16 @@ func TestGeminiGenerateContentBinaryFile(t *testing.T) {
 				t.Fatalf("Gemini input lost metadata/bytes or changed the text prompt: %#v", file)
 			}
 		})
+	}
+}
+
+func TestReadAPIBodyLimit(t *testing.T) {
+	big := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(strings.Repeat("a", maxRequestBodyBytes+1)))
+	if _, status, err := readAPIBody(httptest.NewRecorder(), big); err == nil || status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("超限应返回 413，实际 %d %v", status, err)
+	}
+	ok := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"a":1}`))
+	if body, _, err := readAPIBody(httptest.NewRecorder(), ok); err != nil || string(body) != `{"a":1}` {
+		t.Fatalf("正常请求体读错: %q %v", body, err)
 	}
 }

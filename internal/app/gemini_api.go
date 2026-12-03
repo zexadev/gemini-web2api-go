@@ -389,9 +389,9 @@ func handleGeminiModelItem(w http.ResponseWriter, r *http.Request) {
 // parseGeminiRequest 读请求体并翻成 OpenAI messages。出错时已经写好 400。
 func parseGeminiRequest(w http.ResponseWriter, r *http.Request) (*geminiAPIRequest, []map[string]interface{},
 	[]map[string]interface{}, interface{}, bool) {
-	body, err := io.ReadAll(r.Body)
+	body, status, err := readAPIBody(w, r)
 	if err != nil {
-		writeGeminiError(w, 400, err.Error())
+		writeGeminiError(w, status, err.Error())
 		return nil, nil, nil, nil, false
 	}
 	var req geminiAPIRequest
