@@ -15,7 +15,7 @@ import (
 // 那条路（同样能传成功），选两步只为跟浏览器一致。
 const uploadHost = "https://push.clients6.google.com/upload/"
 
-// uploadBytes uploads the original bytes and declares the file MIME type.
+// uploadBytes 上传原始字节并声明文件 MIME，返回引用路径（形如 /contrib_service/ttl_1d/…）。
 //
 // 匿名也能传成功，但传上去的文件在对话里引用会被回 1100，所以调用方要自己确保有 cookie。
 // proxyURL 必须跟正式请求同一出口，否则在 Google 眼里是两个会话共用文件。

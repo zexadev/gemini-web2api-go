@@ -257,8 +257,7 @@ func functionResponseText(resp interface{}) string {
 }
 
 // mediaPart 按 mime 把图片 / 视频转成 OpenAI content 里的 image_url / video_url。
-// Remote fileData uses the existing image/video fetch path. Other MIME types
-// must use inlineData so their bytes and names reach the native file uploader.
+// 远程 fileData 只走图片/视频的下载路径，其他类型要用 inlineData 传字节和文件名。
 func mediaPart(mime, src string) (map[string]interface{}, error) {
 	switch {
 	case strings.HasPrefix(mime, "image/"):

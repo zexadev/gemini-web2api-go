@@ -36,9 +36,8 @@ func readAPIBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
 }
 const maxAttachmentFiles = 10
 
-// Chat uses {type:file,file:{filename,file_data}}; Responses uses input_file.
-// Documents, archives and audio retain their original bytes. Google decides
-// whether it can analyze a format; this gateway does not extract or transcode it.
+// Chat 写法是 {type:file,file:{filename,file_data}}，Responses 是 input_file。
+// 文档、压缩包、音频都原样上传，能不能读由 Google 决定，网关不抽文字也不转码。
 func materializeDocument(part map[string]interface{}, idx int) (pendingUpload, error) {
 	file := part
 	if getStr(part, "type") == "file" {
@@ -122,7 +121,7 @@ func resolveFileMIME(name, declared string, data []byte) (string, error) {
 		}
 	}
 	ext := strings.ToLower(filepath.Ext(name))
-	// Keep common ambiguous extensions deterministic across host MIME databases.
+	// 常见扩展名写死，不依赖宿主机的 MIME 数据库（各系统给的值不一样）。
 	if mt := map[string]string{
 		".md":       "text/markdown",
 		".markdown": "text/markdown",
@@ -162,7 +161,7 @@ func resolveFileMIME(name, declared string, data []byte) (string, error) {
 	return normalizeFileMIME(http.DetectContentType(data))
 }
 
-// inlineData in Gemini requests has a MIME type, but no required filename.
+// Gemini 格式的 inlineData 只有 MIME、没有必填文件名，按 MIME 补一个。
 func inlineFileName(mt string) string {
 	preferred := map[string]string{
 		"text/plain":                ".txt",

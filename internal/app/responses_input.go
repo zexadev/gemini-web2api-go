@@ -142,7 +142,7 @@ func responsesToMessages(req map[string]interface{}) []map[string]interface{} {
 			role = "user"
 		}
 		content := interface{}(contentToString(item["content"]))
-		// Keep typed attachments for collectImages; text-only normalization stays unchanged.
+		// 有附件时保留原数组给 collectImages；纯文本照旧压成字符串。
 		if parts, ok := item["content"].([]interface{}); ok {
 			for _, rawPart := range parts {
 				if part, ok := rawPart.(map[string]interface{}); ok {

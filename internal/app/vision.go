@@ -34,10 +34,10 @@ type pendingUpload struct {
 	Kind int // 1=图片，2=视频，3=普通文件，4=音频
 }
 
-// collectImages collects native document, image and video attachments from messages.
+// collectImages 从 OpenAI 格式的 messages 里收集附件（图片、视频、文档、音频）。
 //
-// Documents/audio use file/input_file or Chat input_audio; images/videos retain
-// image_url/input_image and video_url/input_video support.
+// 文档/音频认 file、input_file 和 Chat 的 input_audio；图片/视频认 image_url、input_image、
+// video_url、input_video。
 // 图片来源支持 data URL 和 http(s) 链接，后者会下载下来再传 —— 直接把链接给上游
 // 是不行的，它只认自己存储里的附件。
 func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendingUpload, error) {

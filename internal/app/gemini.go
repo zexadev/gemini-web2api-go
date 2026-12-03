@@ -701,7 +701,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		geminiBase(authUser), currentBL(proxyURL), reqid,
 	)
 
-	// Native attachments are uploaded using the selected account and generation route.
+	// 附件上传要 cookie，而且必须走跟正式请求同一个号、同一个出口，所以排在这里。
 	if len(pending) > 0 {
 		if cookieStr == "" {
 			return attrib(fmt.Errorf("attachment input needs a Google account cookie: " +

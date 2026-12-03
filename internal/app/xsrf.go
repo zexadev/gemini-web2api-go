@@ -111,8 +111,8 @@ func getXSRF(cookie string, authuser int, proxyURL string) (string, error) {
 	return e.token, nil
 }
 
-// getUploadTokens reads upload parameters independently of legacy XSRF validation.
-// A complete legacy cache entry can still save a page fetch.
+// getUploadTokens 取上传要用的 Push-ID / X-Client-Pctx，不要求页面里有 SNlM0e。
+// 缓存里有完整条目（带 XSRF）时直接用，省一次抓页面。
 func getUploadTokens(cookie string, authuser int, proxyURL string) (pushID, pctx string, err error) {
 	key := xsrfKey(cookie, authuser)
 
@@ -130,7 +130,7 @@ func getUploadTokens(cookie string, authuser int, proxyURL string) (pushID, pctx
 	if e.pushID == "" {
 		return "", "", fmt.Errorf("no Push-ID in page (cannot upload files)")
 	}
-	// An upload-only page must never make legacy getXSRF succeed with an empty token.
+	// 没有 SNlM0e 的条目不进缓存，否则 getXSRF 会拿到空 token 当成功。
 	if e.token != "" {
 		xsrfMu.Lock()
 		xsrfCache[key] = e
@@ -212,7 +212,7 @@ func fetchAppPage(cookie string, authuser int, proxyURL string) ([]byte, error) 
 	return body, nil
 }
 
-// fetchAppTokens retains the legacy generation requirement for SNlM0e.
+// fetchAppTokens 抓 /app 取三个 token；带 cookie 却没有 SNlM0e = cookie 已失效被当成匿名，报错。
 func fetchAppTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, error) {
 	e, err := fetchPageTokens(cookie, authuser, proxyURL)
 	if err != nil {
@@ -224,8 +224,7 @@ func fetchAppTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, er
 	return e, nil
 }
 
-// fetchPageTokens reads independent generation and upload parameters.
-// Current signed-in pages can supply upload parameters without legacy SNlM0e.
+// fetchPageTokens 抓 /app 取 token，缺 SNlM0e 不报错（只取上传参数时用）。
 func fetchPageTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, error) {
 	body, err := fetchAppPage(cookie, authuser, proxyURL)
 	if err != nil {
