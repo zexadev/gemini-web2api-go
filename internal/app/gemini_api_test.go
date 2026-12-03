@@ -83,7 +83,7 @@ func TestGeminiAPIToMessagesMedia(t *testing.T) {
 	}
 
 	for _, bad := range []string{
-		`{"contents":[{"parts":[{"inlineData":{"mimeType":"application/pdf","data":"AAAA"}}]}]}`,
+		`{"contents":[{"parts":[{"inlineData":{"mimeType":"not-a-mime","data":"AAAA"}}]}]}`,
 		`{"contents":[{"parts":[{"fileData":{"mimeType":"image/png","fileUri":"files/abc"}}]}]}`,
 	} {
 		var r geminiAPIRequest

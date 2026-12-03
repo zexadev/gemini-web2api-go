@@ -701,27 +701,32 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		geminiBase(authUser), currentBL(proxyURL), reqid,
 	)
 
-	// 图片附件：上传要 cookie，而且必须走跟正式请求同一个出口，所以排在这里。
+	// Native attachments are uploaded using the selected account and generation route.
 	if len(pending) > 0 {
 		if cookieStr == "" {
-			return attrib(fmt.Errorf("image input needs a Google account cookie: " +
+			return attrib(fmt.Errorf("attachment input needs a Google account cookie: " +
 				"anonymous uploads succeed but referencing them in a conversation is " +
 				"rejected upstream. Add a cookie in the admin panel (Cookie pool)"))
 		}
-		nImg, nVid := 0, 0
+		nImg, nVid, nAudio, nFile := 0, 0, 0, 0
 		for _, u := range pending {
-			ref, uerr := uploadBytes(cookieStr, authUser, proxyURL, u.Data, u.Name)
+			ref, uerr := uploadBytes(cookieStr, authUser, proxyURL, u.Data, u.Name, u.Mime)
 			if uerr != nil {
 				return attrib(fmt.Errorf("上传附件 %s 失败: %w", u.Name, uerr))
 			}
 			files = append(files, fileRef{Ref: ref, Name: u.Name, Kind: u.Kind, Mime: u.Mime})
-			if u.Kind == 2 {
-				nVid++
-			} else {
+			switch {
+			case u.Kind == 1:
 				nImg++
+			case u.Kind == 2:
+				nVid++
+			case strings.HasPrefix(u.Mime, "audio/"):
+				nAudio++
+			default:
+				nFile++
 			}
 		}
-		logf("[vision] 上传了 %d 张图 / %d 个视频", nImg, nVid)
+		logf("[attachments] 上传了 %d 张图 / %d 个视频 / %d 个音频 / %d 个文件", nImg, nVid, nAudio, nFile)
 	}
 
 	// prompt 超长时转成文本附件。要等挑完号和出口才能做：上传要 cookie，
@@ -743,7 +748,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	if len(files) > 0 {
 		// 形状逐字取自浏览器抓包：
 		//   [[[路径, 类型, null, mime], "文件名", null×6, [0]], …]
-		// 类型位是 1=图片 / 3=文本文件 —— 拿 1 传文本文件等于告诉服务端"这是张图"。
+		// 类型位是 1=图片 / 2=视频 / 3=普通文件 / 4=音频。
 		refs := make([]interface{}, 0, len(files))
 		for _, f := range files {
 			kind := f.Kind

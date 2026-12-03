@@ -240,6 +240,24 @@ docker 里就写 `http://host.docker.internal:8083` 或容器名），密钥填 
 
 另有一个不鉴权的健康检查 `GET /`，返回 `{"status":"ok","version":…,"models":[…]}`，给探活用。
 
+### 原生文件附件
+
+Chat Completions 支持 `file`，Responses 支持 `input_file`。文档（如 PDF、Word、Excel、PowerPoint）、文本/代码、压缩包及音频均保留原始字节和文件名，通过 Gemini 上传接口发送；不提取、转码或拼入正文。网关不再按文件扩展名拒绝输入，具体格式能否分析由 Gemini 决定。需要登录账号。支持原始 base64 或 base64 data URL；可选 `mime_type`，未声明时按文件名及内容推断。`file_id` / `file_url` 尚不支持。
+
+本地 JSON 输入限制：每个请求最多 10 个附件（图片、视频、文件和音频合计，跨消息计算），解码后的附件合计最多 100 MiB，单个 `file` 最多 100 MiB。原有 `image_url` / `video_url` 分别沿用单张 12 MiB / 单个视频 50 MiB 上限；这些是网关限制，Gemini 的账号、格式及上下文限制仍适用。Chat 也支持 `input_audio: {format: "wav" | "mp3", data: "<base64>"}`。
+
+Gemini 格式接口的 `inlineData` 支持通用文件 MIME 类型，可选 `displayName` 保留文件名，缺省时按 MIME 生成文件名。非图片/视频的远程 `fileData` 请改传 `inlineData`；本项目没有实现 Google Files API。
+
+```json
+{"model":"gemini-4-neon-thinking","messages":[{"role":"user","content":[
+  {"type":"text","text":"Read the attached source and template."},
+  {"type":"file","file":{"filename":"source.txt","file_data":"data:text/plain;base64,aGVsbG8="}},
+  {"type":"file","file":{"filename":"template.md","file_data":"data:text/markdown;base64,IyBUZW1wbGF0ZQ=="}}
+]}]}
+```
+
+Responses: `{"type":"input_file","filename":"source.txt","file_data":"data:text/plain;base64,aGVsbG8="}`.
+
 ## Gemini 原生接口
 
 同一个端口也说 Google Gemini API 的格式，给只认 Google 格式的客户端用（Google 的 `google-genai` SDK、
