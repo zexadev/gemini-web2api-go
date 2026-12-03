@@ -461,6 +461,8 @@ func remainingOf(full, emitted string) string {
 		return full[len(emitted):]
 	}
 	// 前缀对不上（上游中途改写过），已发的收不回，不再补发以免重复。
+	logf("[stream] 收尾补发放弃：已发内容不是最终正文的前缀（已发 %d 字节，最终 %d 字节，公共前缀 %d 字节）",
+		len(emitted), len(full), commonPrefixLen(full, emitted))
 	return ""
 }
 

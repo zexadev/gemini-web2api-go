@@ -444,17 +444,60 @@ func releaseSlot(proxyID int64) {
 // 比对。帧之间偶尔不满足前缀关系（模型改写、或 clean 掉的 artifact 落在边界
 // 上），这时宁可跳过也不能发——发了就等于把重复内容推给客户端，而已发出的
 // 内容收不回来。漏掉的部分由调用方在结束时用 remainingText 补齐。
-type deltaTracker struct{ emitted string }
+//
+// 已知的一种改写：上游吐 URL 途中先把半截包成 `[http://10.9](http://10.9)`，下一帧
+// 再改成完整链接（#111）。半截链接一旦发出，之后每帧都对不上前缀，整段正文被丢掉。
+// 所以帧尾还没稳定的 URL / 自动链接先扣住不发（trimUnstableTrailingLink），等后面的
+// 字符到了再发；回复真以 URL 结尾的，由收尾的 remainingOf 补发。
+type deltaTracker struct {
+	emitted  string
+	diverged bool // 已记过一次前缀失配，避免每帧刷日志
+}
+
+var (
+	trailingAutoLinkRe = regexp.MustCompile(`\[https?://[^\s\]]+\]\(https?://[^\s)]+\)$`)
+	trailingOpenLinkRe = regexp.MustCompile(`\[https?://[^\s\]]*(?:\]\([^)]*)?$`)
+	trailingBareURLRe  = regexp.MustCompile(`https?://[^\s)\]>` + "`" + `"'<]+$`)
+)
+
+// trimUnstableTrailingLink 去掉帧尾还没稳定的 URL / Markdown 自动链接片段（来自 #111）。
+func trimUnstableTrailingLink(s string) string {
+	for _, re := range []*regexp.Regexp{trailingAutoLinkRe, trailingOpenLinkRe, trailingBareURLRe} {
+		if loc := re.FindStringIndex(s); loc != nil {
+			return s[:loc[0]]
+		}
+	}
+	return s
+}
 
 // Push 吃进一帧的累积全文，返回相对上一次的增量；没有新增或无法安全 diff 时返回 ""。
+// 前缀失配时不猜续发点（猜错会给客户端发重复或缺字的内容），只记一条日志：位置和长度
+// 够判断是哪种改写，不含正文。
 func (d *deltaTracker) Push(fullText string) string {
-	cleaned := cleanGeminiText(fullText)
-	if len(cleaned) <= len(d.emitted) || !strings.HasPrefix(cleaned, d.emitted) {
+	safe := trimUnstableTrailingLink(cleanGeminiText(fullText))
+	if len(safe) <= len(d.emitted) {
 		return ""
 	}
-	delta := cleaned[len(d.emitted):]
-	d.emitted = cleaned
+	if !strings.HasPrefix(safe, d.emitted) {
+		if !d.diverged {
+			d.diverged = true
+			logf("[stream] 上游改写了已发出的正文，之后的增量无法安全转发：已发 %d 字节，新帧 %d 字节，公共前缀 %d 字节",
+				len(d.emitted), len(safe), commonPrefixLen(safe, d.emitted))
+		}
+		return ""
+	}
+	delta := safe[len(d.emitted):]
+	d.emitted = safe
 	return delta
+}
+
+func commonPrefixLen(a, b string) int {
+	n := min(len(a), len(b))
+	i := 0
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	return i
 }
 
 // pinnedAccountError 表示 PinAccountID 指定的号用不了：Err 为 nil 是号被删 / 停用，

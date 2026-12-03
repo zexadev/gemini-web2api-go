@@ -538,3 +538,54 @@ func TestAnonWireMode(t *testing.T) {
 		}
 	}
 }
+
+// #111：上游吐 URL 途中先把半截包成 `[http://10.9](http://10.9)`，下一帧改成完整链接再继续。
+// 半截链接不能先发出去，否则之后每帧都对不上前缀、后面的正文全丢。
+func TestDeltaTrackerAutoLinkRewriteNoTruncation(t *testing.T) {
+	frames := []string{
+		"## 发现\n实测从 Carol 执行 `GET ",
+		"## 发现\n实测从 Carol 执行 `GET [http://10.9](http://10.9)",
+		"## 发现\n实测从 Carol 执行 `GET [http://10.95.43.43:8083/admin](http://10.95.43.43:8083/admin)` 可拿到明文 key。\n\n### 2. 第二条发现",
+		"## 发现\n实测从 Carol 执行 `GET [http://10.95.43.43:8083/admin](http://10.95.43.43:8083/admin)` 可拿到明文 key。\n\n### 2. 第二条发现\n完整正文结尾。",
+	}
+	for _, chunk := range [][]string{frames, {frames[0], frames[1], frames[3]}} {
+		d := &deltaTracker{}
+		var got string
+		for _, f := range chunk {
+			got += d.Push(f)
+		}
+		finalText := cleanGeminiText(frames[len(frames)-1])
+		got += remainingOf(finalText, d.emitted)
+		if got != finalText {
+			t.Fatalf("流式拼接不一致:\ngot:  %q\nwant: %q", got, finalText)
+		}
+		if d.diverged {
+			t.Fatal("不该出现前缀失配")
+		}
+	}
+
+	// 裸 URL 写到一半同样扣住；回复真以 URL 结尾时由 remainingOf 补回
+	for _, s := range []string{"访问地址：https://example.com/path", "见 [https://a.b/c](https://a.b/c)"} {
+		d := &deltaTracker{}
+		out := d.Push(s)
+		if out == s {
+			t.Errorf("%q: 帧尾 URL 应先扣住", s)
+		}
+		if out += remainingOf(s, d.emitted); out != s {
+			t.Errorf("末尾 URL 补发后 = %q，期望 %q", out, s)
+		}
+	}
+
+	// URL 后面已经有别的字符：照常发出
+	d := &deltaTracker{}
+	if s := "打开 https://example.com 看看"; d.Push(s) != s {
+		t.Errorf("稳定的 URL 不该被扣住: emitted=%q", d.emitted)
+	}
+
+	// 真的改写了已发内容：不猜续发点，返回空并标记
+	d = &deltaTracker{}
+	d.Push("第一段正文。")
+	if got := d.Push("第一版改写过的正文，后面还有。"); got != "" || !d.diverged {
+		t.Errorf("前缀失配应返回空并记录: got=%q diverged=%v", got, d.diverged)
+	}
+}
