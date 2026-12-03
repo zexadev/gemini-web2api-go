@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestMain 把 DB 指向临时目录再跑测试。
@@ -16,6 +17,8 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	cfg.DBPath = filepath.Join(dir, "test.db")
+	// markDowngraded 会异步查用量，测试里不能真去打 Google。
+	quotaResetFn = func(int64) (time.Time, bool) { return time.Time{}, false }
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

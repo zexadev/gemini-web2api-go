@@ -61,6 +61,15 @@ func accountTier(cookie, sapisid, xsrf, proxyURL string, authuser int) int {
 }
 
 func fetchAccountTier(cookie, sapisid, xsrf, proxyURL string, authuser int) (int, error) {
+	body, err := fetchUsage(cookie, sapisid, xsrf, proxyURL, authuser)
+	if err != nil {
+		return 0, err
+	}
+	return parseTierPayload(body)
+}
+
+// fetchUsage 发一次 jSf9Qc，返回原始响应体。
+func fetchUsage(cookie, sapisid, xsrf, proxyURL string, authuser int) (string, error) {
 	freq, _ := json.Marshal([]any{[]any{[]any{"jSf9Qc", "[]", nil, "generic"}}})
 	form := url.Values{"f.req": {string(freq)}, "at": {xsrf}}
 	ep := fmt.Sprintf("%s/_/BardChatUi/data/batchexecute?rpcids=jSf9Qc&source-path=%%2Fusage&bl=%s&hl=en&_reqid=%d&rt=c",
@@ -70,12 +79,76 @@ func fetchAccountTier(cookie, sapisid, xsrf, proxyURL string, authuser int) (int
 	delete(h, "x-goog-ext-525001261-jspb")
 	st, _, body, err := uploadPost(ep, h, []byte(form.Encode()), proxyURL)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
 	if st != 200 {
-		return 0, fmt.Errorf("jSf9Qc HTTP %d", st)
+		return "", fmt.Errorf("jSf9Qc HTTP %d", st)
 	}
-	return parseTierPayload(string(body))
+	return string(body), nil
+}
+
+// accountQuotaReset 现查一次账号用量：有额度桶用完时返回其中最晚的重置时间，ok=false 表示
+// 没有桶用完或者查不到。不走档位缓存——要的是降级这一刻的剩余量。
+func accountQuotaReset(accountID int64) (time.Time, bool) {
+	a := accountByID(accountID)
+	if a == nil || a.Cookie == "" {
+		return time.Time{}, false
+	}
+	proxyURL := proxyURLByID(a.ProxyID)
+	xsrf, err := getXSRF(a.Cookie, a.AuthUser, proxyURL)
+	if err != nil || xsrf == "" {
+		logf("[strict_model] 账号 #%d 查用量拿不到 XSRF: %v", accountID, err)
+		return time.Time{}, false
+	}
+	body, err := fetchUsage(a.Cookie, extractSAPISID(a.Cookie), xsrf, proxyURL, a.AuthUser)
+	if err != nil {
+		logf("[strict_model] 账号 #%d 查用量失败: %v", accountID, err)
+		return time.Time{}, false
+	}
+	return exhaustedQuotaReset(body)
+}
+
+// exhaustedQuotaReset 从 jSf9Qc 响应里找用完的额度桶（5 小时 / 每周），返回最晚的重置时间。
+// 桶形如 [剩余, 已用比例, 窗口, [[重置秒, 纳秒]], null, null, 满额]。
+//
+// 「用完」按剩余 <= 0 或已用比例 >= 0.99 判：剩余量是从满额往下减的（2026-10-20 实测），
+// 但还没实际观察过用完那一刻的值，JSPB 对 0 可能省成 null，所以 null 也算 0；每条消息按
+// 模型扣几十个单位，剩一点点时也会降级，所以比例留了 1% 的余量。
+func exhaustedQuotaReset(body string) (time.Time, bool) {
+	var latest time.Time
+	for _, p := range wrbPayloads(body) {
+		if len(p) < 2 {
+			continue
+		}
+		buckets, _ := p[1].([]any)
+		for _, it := range buckets {
+			b, _ := it.([]any)
+			if len(b) < 4 {
+				continue
+			}
+			remaining, _ := b[0].(float64)
+			used, _ := b[1].(float64)
+			if remaining > 0 && used < 0.99 {
+				continue
+			}
+			ts, _ := b[3].([]any)
+			if len(ts) == 0 {
+				continue
+			}
+			pair, _ := ts[0].([]any)
+			if len(pair) == 0 {
+				continue
+			}
+			sec, _ := pair[0].(float64)
+			if sec <= 0 {
+				continue
+			}
+			if t := time.Unix(int64(sec), 0); t.After(latest) {
+				latest = t
+			}
+		}
+	}
+	return latest, !latest.IsZero()
 }
 
 func parseTierPayload(body string) (int, error) {
