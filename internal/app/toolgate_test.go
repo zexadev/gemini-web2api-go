@@ -65,10 +65,11 @@ func TestToolFenceGate(t *testing.T) {
 			"写文件。\n\n写好了。",
 		},
 		{
-			// JSON 写坏了：退回第一个 ``` 当闭合
+			// JSON 写坏了：流式判定不了闭合位置，围栏之后全部扣住，收尾由 remainingOf 补
+			// （见 TestToolFenceGateBrokenFenceTail）
 			"围栏里 JSON 写坏了",
 			"a\n```tool_call\n{\"name\": f}\n```\nb",
-			"a\n\nb",
+			"a\n",
 		},
 	}
 
@@ -139,20 +140,78 @@ func TestToolCallWithFencedArgs(t *testing.T) {
 	}
 }
 
-// 未闭合的围栏：闸门扣住不发，收尾时由 remainingOf 补回去，客户端不会丢内容。
+// 未闭合的围栏：闸门扣住不发，最终文本里也去掉，丢弃原因写明没闭合。
+// 只剩这个围栏时正文为空，callGemini 按坏围栏报错，不把半截 JSON 当正文返回。
 func TestToolFenceGateUnclosed(t *testing.T) {
 	full := "开始了。\n```tool_call\n{\"name\": \"f\""
 	streamed := feed(t, chars(full))
 	if streamed != "开始了。\n" {
 		t.Fatalf("扣住的部分不对: %q", streamed)
 	}
-	// parseToolCalls 对未闭合围栏不做处理，原样留在文本里
-	final, calls := parseToolCalls(full)
-	if len(calls) != 0 {
-		t.Fatalf("未闭合围栏不该解析出工具调用: %+v", calls)
+	final, calls, why := parseToolCallsDiag(full)
+	if len(calls) != 0 || final != "开始了。" {
+		t.Fatalf("未闭合围栏: 正文 %q，调用 %+v", final, calls)
 	}
-	if rest := remainingOf(final, streamed); rest == "" {
-		t.Error("收尾补发算出来是空的，扣住的内容会丢")
+	if !strings.Contains(why, "not closed") {
+		t.Errorf("丢弃原因 %q", why)
+	}
+	if rest := remainingOf(final, streamed); strings.Contains(rest, "tool_call") || strings.Contains(rest, "name") {
+		t.Errorf("收尾补发漏出了围栏: %q", rest)
+	}
+	if text, calls, why := parseToolCallsDiag("```tool_call\n{\"name\": \"f\", \"arguments\": {\"x\": "); text != "" || len(calls) != 0 || why == "" {
+		t.Errorf("只有未闭合围栏: text=%q calls=%d why=%q", text, len(calls), why)
+	}
+}
+
+// 写坏的围栏只有一个 ```：它就是闭合，后面的正文照常保留，流式收尾补发的能接上。
+func TestToolFenceGateBrokenFenceTail(t *testing.T) {
+	full := "a\n```tool_call\n{\"name\": f}\n```\nb"
+	streamed := feed(t, chars(full))
+	final, calls := parseToolCalls(full)
+	if len(calls) != 0 || final != "a\n\nb" {
+		t.Fatalf("正文 %q，调用 %+v", final, calls)
+	}
+	if got := streamed + remainingOf(final, streamed); got != final {
+		t.Errorf("流式发出 + 收尾补发 = %q，最终文本 %q", got, final)
+	}
+}
+
+// #97：参数字符串里带裸换行（严格解析不过、要靠修复），同时嵌了 ```mermaid 代码块。
+// 旧判据在第一个 ``` 处截断，后半截 "mermaid\ngraph TD…" 当正文漏出去、调用丢了。
+func TestToolCallFencedArgsNeedsRepair(t *testing.T) {
+	call := "{\"name\": \"write_file\", \"arguments\": {\"path\": \"a.md\", \"content\": \"# 图\n```mermaid\ngraph TD\n  A-->B\n```\n结束\"}}"
+	full := "写文件。\n```tool_call\n" + call + "\n```\n写好了。"
+	final, calls := parseToolCalls(full)
+	if len(calls) != 1 || calls[0].Function.Name != "write_file" {
+		t.Fatalf("工具调用没解析出来: %+v，正文 %q", calls, final)
+	}
+	var args map[string]string
+	if err := json.Unmarshal([]byte(calls[0].Function.Arguments), &args); err != nil {
+		t.Fatalf("参数不是合法 JSON: %v", err)
+	}
+	if want := "# 图\n```mermaid\ngraph TD\n  A-->B\n```\n结束"; args["content"] != want {
+		t.Errorf("content 得到 %q，期望 %q", args["content"], want)
+	}
+	if final != "写文件。\n\n写好了。" {
+		t.Errorf("最终正文 %q", final)
+	}
+	for _, chunks := range [][]string{{full}, chars(full)} {
+		streamed := feed(t, chunks)
+		if strings.Contains(streamed, "mermaid") {
+			t.Errorf("流式漏出了参数: %q", streamed)
+		}
+		if got := strings.TrimSpace(streamed + remainingOf(final, streamed)); got != final {
+			t.Errorf("流式 + 收尾 = %q，最终文本 %q", got, final)
+		}
+	}
+}
+
+// 参数里带代码块、而且怎么修都解析不了：取最后一个 ``` 当闭合，不漏半截参数。
+func TestToolCallFencedArgsUnparseable(t *testing.T) {
+	full := "前文\n```tool_call\n{\"name\": \"w\", \"content\": \"```mermaid\ngraph\n```\" oops}\n```\n后文"
+	final, calls, why := parseToolCallsDiag(full)
+	if len(calls) != 0 || final != "前文\n\n后文" || why == "" {
+		t.Errorf("正文 %q，调用 %d，原因 %q", final, len(calls), why)
 	}
 }
 

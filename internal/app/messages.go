@@ -362,17 +362,22 @@ func partialPrefixLen(s, marker string) int {
 }
 
 // toolFenceEnd 在开围栏之后的文本 s 里找闭合围栏：body 是围栏体的长度，next 是
-// 闭合围栏之后的位置。ok=false 表示还判定不了（流式时等下一帧）或者没闭合。
+// 闭合围栏之后的位置。ok=false 只在流式（final=false）时出现，表示还判定不了、等下一帧。
 //
 // 闭合判据：先按 JSON 解析出围栏体里的一个完整值，它后面的第一个 ``` 才是闭合围栏。
 // 不能直接找第一个 ```：写代码类工具的参数里常带 markdown 代码块，JSON 字符串里的
 // ``` 是原样出现的，按第一个算会把调用截成半截 JSON，后半截漏给客户端。
 //
-// JSON 写坏了（语法错）退回「第一个 ```」。JSON 没写完：流式时等，final 时同样退回
-// 第一个 ```。JSON 语法错在出错的那个字符到达时就能判定，所以流式和 final 对同一份
-// 文本给出同一个闭合位置，闸门已发的内容始终是最终文本的前缀。
+// 严格解析不过（字符串里有裸换行等 #121 修的那类，或 final 时没写完）：按顺序试每个
+// ```，取第一个让围栏体经 decodeToolCallBody 能解析的。旧判据在这里直接取第一个 ```，
+// 参数里带 ```mermaid 这类代码块时就截在内层围栏上，后半截当正文漏出去（#97）。
+// 每个候选能否解析只看它之前的文本，所以流式判定的位置跟 final 一致；判定不了就等，
+// 闸门已发的内容始终是最终文本的前缀。
+//
+// final 时怎么切都解析不了：取下一个开围栏之前的最后一个 ```（见函数末尾）。一个 ```
+// 都没有（没闭合）：返回 body=next=len(s)，整段算围栏吞掉，由调用方当坏围栏处理，
+// 不把半截 JSON 当正文返回。
 func toolFenceEnd(s string, final bool) (body, next int, ok bool) {
-	from := 0
 	dec := json.NewDecoder(strings.NewReader(s))
 	var v json.RawMessage
 	err := dec.Decode(&v)
@@ -387,23 +392,47 @@ func toolFenceEnd(s string, final bool) (body, next int, ok bool) {
 		if !final && strings.HasPrefix(toolFenceClose, rest) {
 			return 0, 0, false
 		}
-		from = off
-	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+		if j := strings.Index(s[off:], toolFenceClose); j >= 0 {
+			return off + j, off + j + len(toolFenceClose), true
+		}
 		if !final {
 			return 0, 0, false
 		}
-	}
-	j := strings.Index(s[from:], toolFenceClose)
-	if j < 0 {
+		return len(s), len(s), true
+	case !final && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)):
 		return 0, 0, false
 	}
-	return from + j, from + j + len(toolFenceClose), true
+	for from := 0; ; {
+		j := strings.Index(s[from:], toolFenceClose)
+		if j < 0 {
+			break
+		}
+		at := from + j
+		if raw, _ := decodeToolCallBody(strings.TrimSpace(s[:at])); raw != nil {
+			return at, at + len(toolFenceClose), true
+		}
+		from = at + len(toolFenceClose)
+	}
+	if !final {
+		return 0, 0, false
+	}
+	// 怎么切都解析不了：取下一个开围栏之前的最后一个 ```。单纯写坏的围栏只有一个 ```，
+	// 后面的正文照常保留；参数里带代码块又写坏的，最后一个才是真闭合，不漏半截 JSON。
+	limit := len(s)
+	if k := strings.Index(s, toolFenceOpen); k >= 0 {
+		limit = k
+	}
+	if j := strings.LastIndex(s[:limit], toolFenceClose); j >= 0 {
+		return j, j + len(toolFenceClose), true
+	}
+	return len(s), len(s), true
 }
 
 // parseToolCalls extracts ```tool_call``` blocks. Returns clean text + tool_calls.
 //
 // 围栏内不强求前后换行——模型有时吐 ```tool_call\n{...}\n```、有时一行内；内容交给
-// JSON 解析。闭合位置见 toolFenceEnd。解析不出的围栏也从正文里去掉，未闭合的原样留下。
+// JSON 解析。闭合位置见 toolFenceEnd。解析不出的围栏也从正文里去掉；没有可用闭合的
+// 围栏连同它后面的文本一起去掉，原因记进 dropped。
 func parseToolCalls(text string) (string, []ToolCall) {
 	text, calls, _ := parseToolCallsDiag(text)
 	return text, calls
@@ -423,16 +452,18 @@ func parseToolCallsDiag(text string) (string, []ToolCall, string) {
 			break
 		}
 		after := rest[i+len(toolFenceOpen):]
-		body, next, ok := toolFenceEnd(after, true)
-		if !ok {
-			break
-		}
+		body, next, _ := toolFenceEnd(after, true)
+		unclosed := body == len(after)
 		clean.WriteString(rest[:i])
 		rest = after[next:]
 		bodyText := strings.TrimSpace(after[:body])
 		raw, err := decodeToolCallBody(bodyText)
 		if raw == nil {
-			dropped = fmt.Sprintf("tool_call body %d bytes: %s", len(bodyText), jsonErrDetail(err))
+			if unclosed {
+				dropped = fmt.Sprintf("tool_call fence not closed, body %d bytes: %s", len(bodyText), jsonErrDetail(err))
+			} else {
+				dropped = fmt.Sprintf("tool_call body %d bytes: %s", len(bodyText), jsonErrDetail(err))
+			}
 			continue
 		}
 		name := toolCallName(raw)
