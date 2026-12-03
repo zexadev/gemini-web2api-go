@@ -92,7 +92,9 @@ func buildPrompt(messages []map[string]interface{}, tools []map[string]interface
 			})
 		}
 		if len(defs) > 0 {
-			defsJSON, _ := json.MarshalIndent(defs, "", "  ")
+			// 紧凑格式：带缩进时几十个工具的定义能多出一倍体积，更容易超过 max_prompt_bytes
+			// 被转成附件（#109）。
+			defsJSON, _ := json.Marshal(defs)
 			rule := "Only use tool_call blocks when needed."
 			switch {
 			case forced != "":
