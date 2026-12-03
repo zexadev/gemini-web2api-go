@@ -192,8 +192,13 @@ func callGemini(prompt, latest string, mc ModelConfig, tools []map[string]interf
 // mediaReply 组装媒体模型（生图/音乐/视频）的回复。
 // 媒体模型（生图/音乐）：生成 200 了但产物字节没取回来，直接报错而不是返回一个
 // 只有文字没有图的半成品 —— 客户端要的就是那张图/那段乐。
+//
+// 生图请求上游没开始出图（拒绝、反问）时，回的就是一段文字：原样返回，不当成取回失败（#107）。
 func mediaReply(mc ModelConfig, text string, res *StreamResult) (string, error) {
 	if len(res.Artifacts) == 0 {
+		if mc.Tool == toolImage && text != "" && !imageGenStarted(res.Raw) {
+			return text, nil
+		}
 		cause := res.MediaErr
 		if cause == nil {
 			cause = errors.New("媒体产物取回失败")

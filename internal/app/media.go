@@ -284,6 +284,14 @@ func mp4InProtobuf(b []byte, depth int) []byte {
 	return nil
 }
 
+// imageGenStarted 判断生图请求上游有没有真的出图：出图的回复里一定带
+// image_generation_content 占位链（和图片信息块同帧）；拒绝时没有，回报的也是文本模型名。
+// 2026-12-03 Ultra 号实测：正常出图 7/7 带占位链（回报 Nano Banana 2 Lite），
+// 政策拒绝 3/3 不带（回报 4 Hydrogen，正文如「I can't generate an image of …」）。
+func imageGenStarted(raw string) bool {
+	return strings.Contains(raw, imageGenPlaceholderPrefix)
+}
+
 // fetchImageArtifacts 取回生成的图片。链在 StreamGenerate 响应里就有，抠不到再退回轮询
 // hNvQHb。下载走 mediaGetFollow（跟随 302 并每跳重发 cookie）。
 func fetchImageArtifacts(raw, cid, cookie, sapisid, xsrf, proxyURL, defaultMime string, authuser int) ([]MediaArtifact, error) {

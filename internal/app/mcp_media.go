@@ -71,7 +71,7 @@ func mcpGenerateMedia(model, prompt string, refs []string) (map[string]interface
 		}
 		images = append(images, img)
 	}
-	_, _, res, err := callGemini(prompt, prompt, mc, nil, images, nil, nil)
+	text, _, res, err := callGemini(prompt, prompt, mc, nil, images, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +80,9 @@ func mcpGenerateMedia(model, prompt string, refs []string) (map[string]interface
 		content = append(content, mcpMediaContent(a))
 	}
 	if len(content) == 0 {
+		if text != "" { // 上游没出图，回了一段文字（如政策拒绝，#107）
+			return nil, fmt.Errorf("no media generated; upstream replied: %s", text)
+		}
 		return nil, fmt.Errorf("no media in the response")
 	}
 	// 给模型一句话交代：产物已经在结果里了，免得它在正文里再复述 / 再贴一遍。
