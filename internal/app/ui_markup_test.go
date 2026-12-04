@@ -161,3 +161,12 @@ func TestStripImagePlaceholders(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestRenderUIMarkupSteps(t *testing.T) {
+	in := "Intro.\n\n<Steps>\n  <Step subtitle=\"1 min\" title=\"Open the panel\">\n    Click **Extensions**.\n  </Step>\n  <Step title=\"Install\">\n    Press install.\n  </Step>\n</Steps>"
+	seq := strings.ReplaceAll(strings.ReplaceAll(in, "<Steps>", "<Sequence>"), "</Steps>", "</Sequence>")
+	got, want := renderUIMarkup(in, nil, true), renderUIMarkup(seq, nil, true)
+	if got != want || strings.Contains(got, "<Step") {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
