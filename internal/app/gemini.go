@@ -466,11 +466,14 @@ var (
 	trailingAutoLinkRe = regexp.MustCompile(`\[https?://[^\s\]]+\]\(https?://[^\s)]+\)$`)
 	trailingOpenLinkRe = regexp.MustCompile(`\[https?://[^\s\]]*(?:\]\([^)]*)?$`)
 	trailingBareURLRe  = regexp.MustCompile(`https?://[^\s)\]>` + "`" + `"'<]+$`)
+	// 帧尾半截的引用标记（[ / [cite / [cite: 1 …）：下一帧补全后会被 stripCiteMarkers 删掉，
+	// 先发出去就跟已发正文对不上前缀了。
+	trailingCiteRe     = regexp.MustCompile(`\[(?:c(?:i(?:t(?:e(?:_[a-z]*|:[^\]\n]*)?)?)?)?)?$`)
 )
 
 // trimUnstableTrailingLink 去掉帧尾还没稳定的 URL / Markdown 自动链接片段（来自 #111）。
 func trimUnstableTrailingLink(s string) string {
-	for _, re := range []*regexp.Regexp{trailingAutoLinkRe, trailingOpenLinkRe, trailingBareURLRe} {
+	for _, re := range []*regexp.Regexp{trailingAutoLinkRe, trailingOpenLinkRe, trailingBareURLRe, trailingCiteRe} {
 		if loc := re.FindStringIndex(s); loc != nil {
 			return s[:loc[0]]
 		}
@@ -1620,7 +1623,31 @@ var codeArtifactRe = regexp.MustCompile("(?s)```(?:python|javascript|text)\\?cod
 var codeMarkerRe = regexp.MustCompile("```(python|javascript|text)\\?code_(?:reference|stdout)&code_event_index=\\d+")
 
 func cleanGeminiText(text string) string {
-	return strings.TrimSpace(codeArtifactRe.ReplaceAllString(text, ""))
+	return strings.TrimSpace(stripCiteMarkers(codeArtifactRe.ReplaceAllString(text, "")))
+}
+
+// citeMarkerAnyRe 是 citeMarkerRe 去掉行首锚点的版本，在正文里逐处删。
+var citeMarkerAnyRe = regexp.MustCompile(`\[cite(?:_start|_end|:[^\]\n]*)\]`)
+
+// stripCiteMarkers 删掉正文里的引用标记 [cite_start] / [cite_end] / [cite: N]（#125）。
+// 网页端把它们渲染成来源角标或直接隐藏；读附件、读图的回答里常带，原样转发客户端看到的
+// 是裸标记。代码围栏里的不动（那是模型写的代码内容）。
+func stripCiteMarkers(text string) string {
+	if !strings.Contains(text, "[cite") {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	inFence := false
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+			inFence = !inFence
+			continue
+		}
+		if !inFence {
+			lines[i] = citeMarkerAnyRe.ReplaceAllString(l, "")
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func truncate(s string, n int) string {

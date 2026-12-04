@@ -589,3 +589,22 @@ func TestDeltaTrackerAutoLinkRewriteNoTruncation(t *testing.T) {
 		t.Errorf("前缀失配应返回空并记录: got=%q diverged=%v", got, d.diverged)
 	}
 }
+
+func TestStripCiteMarkers(t *testing.T) {
+	in := "[cite_start]The left one is a red circle[cite: 1].\n| **Vision**[cite: 1] | `x`[cite: 2, 3] |[cite_end]\n```go\ns := \"[cite: 9]\"\n```"
+	want := "The left one is a red circle.\n| **Vision** | `x` |\n```go\ns := \"[cite: 9]\"\n```"
+	if got := cleanGeminiText(in); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestDeltaTrackerHoldsPartialCite(t *testing.T) {
+	d := &deltaTracker{}
+	var out string
+	for _, f := range []string{"A red circle", "A red circle[", "A red circle[cite", "A red circle[cite: 1", "A red circle[cite: 1].", "A red circle[cite: 1]. Done"} {
+		out += d.Push(f)
+	}
+	if out != "A red circle. Done" || d.diverged {
+		t.Fatalf("got %q diverged=%v", out, d.diverged)
+	}
+}
