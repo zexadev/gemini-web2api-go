@@ -1058,6 +1058,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 				xsrfRetried = true
 				invalidateXSRF(cookieStr)
 				if tok, e := getXSRF(cookieStr, authUser, proxyURL); e == nil {
+					xsrfToken = tok
 					body = buildBody(tok)
 					geminiHeaders = buildGeminiHeaders(cookieStr, sapisid, mc.HexID)
 					setAuthUserHeaders(geminiHeaders, authUser)
