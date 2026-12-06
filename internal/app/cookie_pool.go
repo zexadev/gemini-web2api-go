@@ -579,9 +579,7 @@ func markCookieByStatus(id int64, statusCode int, errStr string) {
 //
 // 注意 last_ok_at 的语义是"这个 cookie 参与的请求成功过"，**不等于"cookie 仍然
 // 有效"**：cookie 过期后 Gemini 不报错，只是把你当匿名用户，纯文本请求照样 200。
-// 要真正验有效性，最省事的判据是请求 gemini-4-hydrogen：cookie 有效时服务端回报
-// "4 Hydrogen"，失效时静默降级成 3.5 Flash-Lite。（xsrf.go 取 token 时
-// 若页面里没有 SNlM0e，也会当场判定 cookie 失效。）
+// 页面检测通过 Lz8rbb 判断登录态，旧接口是否能拿到 SNlM0e 另行检查。
 func markAccountResult(id int64, ok bool, errStr string) {
 	if id <= 0 {
 		return
@@ -637,13 +635,19 @@ type CookieCheck struct {
 
 // checkAccountCookie 判断一条 cookie 还有没有登录态。
 //
-// 判据是 /app 页面里有没有 SNlM0e：cookie 失效时 Gemini 不报错，只是把你当匿名
-// 用户，纯文本请求照样 200 —— 所以不能拿"请求成功"当有效性判据。这个页面没有
-// SNlM0e 就说明服务端没认这个登录态。
+// 判据是 /app 页面的 Lz8rbb；SNlM0e 只表示旧接口令牌是否可用。
 //
 // 只抓页面，不发对话，不消耗生成配额。
 func checkAccountCookie(a CookieAccount) CookieCheck {
 	t0 := time.Now()
+	if strings.TrimSpace(a.Cookie) == "" {
+		markAccountResult(a.ID, false, errEmptyAccountCookie.Error())
+		return CookieCheck{Detail: "未配置 Cookie，不能检测登录态"}
+	}
+	if rtCfg().WebChannel && extractSAPISID(a.Cookie) == "" {
+		markAccountResult(a.ID, false, errMissingAccountSAPISID.Error())
+		return CookieCheck{Detail: "Cookie 缺 SAPISID，无法为 processSession 生成授权头"}
+	}
 	picked, ok, err := acquireSlot(a.ProxyID)
 	if !ok {
 		return CookieCheck{Detail: "拿不到出口：" + err.Error()}
@@ -657,7 +661,7 @@ func checkAccountCookie(a CookieAccount) CookieCheck {
 
 	// 先作废缓存，否则可能拿到几分钟前的旧结论，检测就没意义了
 	invalidateXSRF(a.Cookie)
-	_, err = getXSRF(a.Cookie, a.AuthUser, proxyURL)
+	e, err := getPageTokens(a.Cookie, a.AuthUser, proxyURL)
 	took := time.Since(t0).Milliseconds()
 	if err != nil {
 		// 断网、被拦这类不是 cookie 的错，不动健康度（也不算成功）
@@ -668,6 +672,9 @@ func checkAccountCookie(a CookieAccount) CookieCheck {
 	}
 	markAccountResult(a.ID, true, "")
 	detail := "登录态有效"
+	if e.token == "" {
+		detail += "，页面未提供旧接口 XSRF token，依赖 at 的功能不可用"
+	}
 	if extractSAPISID(a.Cookie) == "" {
 		detail += "，但缺 SAPISID（算不出授权头，部分接口会被当匿名）"
 	}
@@ -678,8 +685,10 @@ func checkAccountCookie(a CookieAccount) CookieCheck {
 func explainCookieFailure(err error) string {
 	msg := err.Error()
 	switch {
-	case strings.Contains(msg, "no SNlM0e"):
+	case errors.Is(err, errAccountSignedOut):
 		return "cookie 已失效：页面能打开但没有登录态，请求会被当匿名处理"
+	case errors.Is(err, errMissingXSRFToken):
+		return "页面未提供旧接口 XSRF token，不能执行依赖 at 的请求"
 	// sorry 要排在 302 前面：跳 /sorry 也是 302，那是出口被拦不是 cookie 失效
 	case strings.Contains(msg, "HTTP 429"), strings.Contains(msg, "sorry"):
 		return "出口被上游限流，换个代理再试（不是 cookie 的问题）"
@@ -795,7 +804,7 @@ func updateAccountCookie(id int64, cookie string) {
 
 // xsrfErrBlamesCookie 判断取 XSRF（抓 /app）失败是不是 cookie 的错。
 //
-// 只有这几种算：页面打开了但没有 SNlM0e（被当匿名）、401/403、3xx 跳到
+// 只有这几种算：页面明确 Lz8rbb=false、401/403、3xx 跳到
 // accounts.google.com（登录页）。网络层错误（EOF、超时、代理连不上）、跳
 // /sorry、429、5xx 都是出口或上游的问题，算进 fail_count 会让好号在断网或
 // 代理抖动时连续 3 次被自动停用。
@@ -803,7 +812,7 @@ func xsrfErrBlamesCookie(err error) bool {
 	if err == nil {
 		return false
 	}
-	if strings.Contains(err.Error(), "no SNlM0e") {
+	if errors.Is(err, errEmptyAccountCookie) || errors.Is(err, errMissingAccountSAPISID) || errors.Is(err, errAccountSignedOut) {
 		return true
 	}
 	var se *appPageStatusError

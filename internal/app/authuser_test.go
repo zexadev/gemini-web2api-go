@@ -27,8 +27,8 @@ func TestXSRFCachePerAuthUser(t *testing.T) {
 		t.Fatal("不同序号的缓存键不能相同")
 	}
 	xsrfMu.Lock()
-	xsrfCache[xsrfKey(c, 0)] = xsrfEntry{token: "t0", fetched: time.Now()}
-	xsrfCache[xsrfKey(c, 1)] = xsrfEntry{token: "t1", fetched: time.Now()}
+	xsrfCache[xsrfKey(c, 0)] = xsrfEntry{signedIn: true, token: "t0", fetched: time.Now()}
+	xsrfCache[xsrfKey(c, 1)] = xsrfEntry{signedIn: true, token: "t1", fetched: time.Now()}
 	xsrfMu.Unlock()
 
 	if tok, _ := getXSRF(c, 0, ""); tok != "t0" {

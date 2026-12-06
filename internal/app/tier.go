@@ -70,6 +70,11 @@ func fetchAccountTier(cookie, sapisid, xsrf, proxyURL string, authuser int) (int
 
 // fetchUsage 发一次 jSf9Qc，返回原始响应体。
 func fetchUsage(cookie, sapisid, xsrf, proxyURL string, authuser int) (string, error) {
+	if cookie != "" {
+		if err := requireLegacyXSRF(xsrf, "读取账号用量"); err != nil {
+			return "", err
+		}
+	}
 	freq, _ := json.Marshal([]any{[]any{[]any{"jSf9Qc", "[]", nil, "generic"}}})
 	form := url.Values{"f.req": {string(freq)}, "at": {xsrf}}
 	ep := fmt.Sprintf("%s/_/BardChatUi/data/batchexecute?rpcids=jSf9Qc&source-path=%%2Fusage&bl=%s&hl=en&_reqid=%d&rt=c",

@@ -16,7 +16,7 @@ func TestResumableUploadPreservesMIMEAndBytes(t *testing.T) {
 	invalidateXSRF(cookie)
 	t.Cleanup(func() { invalidateXSRF(cookie) })
 	xsrfMu.Lock()
-	xsrfCache[xsrfKey(cookie, 2)] = xsrfEntry{token: "legacy-token:1234567890", pushID: "test-push", pctx: "test-pctx", fetched: time.Now()}
+	xsrfCache[xsrfKey(cookie, 2)] = xsrfEntry{signedIn: true, token: "legacy-token:1234567890", pushID: "test-push", pctx: "test-pctx", fetched: time.Now()}
 	xsrfMu.Unlock()
 	calls := 0
 	proxy := withUploadTransport(t, func(r *http.Request) (*http.Response, error) {

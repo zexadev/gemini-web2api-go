@@ -290,6 +290,29 @@ func temporaryChatFor(tool int) bool {
 	return temporaryChatEligible() && tool != toolVideo && tool != toolMusic
 }
 
+// generationLegacyFeature 判断生成后的必要操作是否依赖旧令牌，避免生成后才发现无法完成。
+func generationLegacyFeature(mc ModelConfig, paid bool) string {
+	switch mc.Tool {
+	case toolMusic:
+		return "取回音乐产物"
+	case toolVideo:
+		return "取回视频产物"
+	}
+	if !rtCfg().AutoDeleteConversation && !temporaryChatEligible() {
+		return ""
+	}
+	// 按实际补槽规则判断临时对话能否生效；49=40 时必须能调用删除 RPC 兜底。
+	inner := make([]interface{}, innerSlots)
+	applyNoHangSlots(inner, mc.Mode, true, paid, mc.thinkWire())
+	if mc.Tool > 0 {
+		inner[49] = mc.Tool
+	}
+	if temporaryChatFor(mc.Tool) && inner[49] != 40 {
+		return ""
+	}
+	return "自动删除会话"
+}
+
 // availableModels 返回当前配置下值得暴露的模型。
 //
 // 没配 cookie 时排除要登录的模型：匿名请求它们会被静默降级成 3.5 Flash-Lite，
@@ -468,7 +491,7 @@ var (
 	trailingBareURLRe  = regexp.MustCompile(`https?://[^\s)\]>` + "`" + `"'<]+$`)
 	// 帧尾半截的引用标记（[ / [cite / [cite: 1 …）：下一帧补全后会被 stripCiteMarkers 删掉，
 	// 先发出去就跟已发正文对不上前缀了。
-	trailingCiteRe     = regexp.MustCompile(`\[(?:c(?:i(?:t(?:e(?:_[a-z]*|:[^\]\n]*)?)?)?)?)?$`)
+	trailingCiteRe = regexp.MustCompile(`\[(?:c(?:i(?:t(?:e(?:_[a-z]*|:[^\]\n]*)?)?)?)?)?$`)
 )
 
 // trimUnstableTrailingLink 去掉帧尾还没稳定的 URL / Markdown 自动链接片段（来自 #111）。
@@ -512,7 +535,7 @@ func commonPrefixLen(a, b string) int {
 }
 
 // pinnedAccountError 表示 PinAccountID 指定的号用不了：Err 为 nil 是号被删 / 停用，
-// 否则是登录态失效（Err 是取 XSRF 的错）。调用方靠它判断「换下一个号」，不比文案。
+// 否则是登录态或所需令牌检查失败。调用方靠它判断「换下一个号」，不比文案。
 type pinnedAccountError struct {
 	ID  int64
 	Err error
@@ -522,7 +545,7 @@ func (e *pinnedAccountError) Error() string {
 	if e.Err == nil {
 		return fmt.Sprintf("account #%d is not available (deleted or disabled)", e.ID)
 	}
-	return fmt.Sprintf("pinned account #%d is not signed in: %v", e.ID, e.Err)
+	return fmt.Sprintf("pinned account #%d failed preflight: %v", e.ID, e.Err)
 }
 
 func (e *pinnedAccountError) Unwrap() error { return e.Err }
@@ -579,6 +602,7 @@ func streamGenerateWithFiles(prompt, latest string, mc ModelConfig, pending []pe
 func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pendingUpload,
 	onDelta, onReasoning func(string), exclude map[int64]bool) (*StreamResult, error) {
 	var files []fileRef
+	useWC := rtCfg().WebChannel
 
 	// 先挑号，再按它上次绑的出口挑代理 —— 同一个账号要尽量固定从同一个 IP 出去，
 	// 否则一个号在几十个出口之间跳，在 Google 眼里就是账号共享的特征。
@@ -650,8 +674,23 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	// （原来那个「静态代理」字段已并进池子，见 seedProxiesFromConfig）。
 	proxyURL := picked.URL
 	pickedOK := picked.ID > 0 // 是否真用了代理池里的代理
+	paid := false // 预检与正式补槽使用同一次档位结果，避免删除要求和实际请求不一致。
+	getToken := func(a *CookieAccount) (string, error) {
+		token, err := getGenerationXSRF(a.Cookie, a.AuthUser, proxyURL, useWC)
+		if err != nil {
+			return "", err
+		}
+		isPaid := paidAccount(a.Cookie, extractSAPISID(a.Cookie), token, proxyURL, a.AuthUser)
+		if legacyFeature := generationLegacyFeature(mc, isPaid); legacyFeature != "" {
+			err = requireLegacyXSRF(token, legacyFeature)
+		}
+		if err == nil {
+			paid = isPaid
+		}
+		return token, err
+	}
 
-	// 取 XSRF token。一个 cookie 失效不该让整个请求失败：当前号取不到就换下一个，
+	// 校验登录态并取生成所需的 token。一个 cookie 失效不该让整个请求失败：当前号不可用就换下一个，
 	// 最多试 maxCookieTries 个。不这么做的话，池子里 2 个号坏 1 个就会让大约一半
 	// 请求挂掉，而每次失败看起来都像上游的问题，用户只会觉得"成功率莫名很低"。
 	//
@@ -666,7 +705,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		tried[acct.ID] = true
 		// 归属先记上：这一轮失败了也留痕，面板上看得出是哪个号在坏
 		cookieID, cookieLabel = acct.ID, accountDisplayName(acct)
-		tok, err := getXSRF(acct.Cookie, acct.AuthUser, proxyURL)
+		tok, err := getToken(acct)
 		if err == nil {
 			cookieStr, sapisid, xsrfToken = acct.Cookie, extractSAPISID(acct.Cookie), tok
 			authUser = acct.AuthUser
@@ -681,8 +720,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			}
 			break
 		}
-		// 取不到 SNlM0e 基本等于这个 cookie 已失效（页面把我们当匿名用户了）。
-		// 换号之前先给它一次机会：强制轮转一次再重取。
+		// processSession 本身允许已登录页面缺少旧令牌，但本次所需的旧接口能力仍须检查。
+		// 检查失败时保留原有轮转、重取、换号流程。
 		//
 		// 轮转会换发 __Secure-1PSIDTS（约 30 分钟过期的那张票）并合并 *SIDCC。
 		// 只是票过期、持久身份还在的号，这一步能救回来；救不回来再换号。
@@ -691,7 +730,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			rotatedOnce[acct.ID] = true
 			if _, _, rerr := rotateAccount(*acct); rerr == nil {
 				if fresh := accountByID(acct.ID); fresh != nil {
-					if tok2, err2 := getXSRF(fresh.Cookie, fresh.AuthUser, proxyURL); err2 == nil {
+					tok2, err2 := getToken(fresh)
+					if err2 == nil {
 						logf("[cookie] 账号 #%d 轮转后恢复可用", acct.ID)
 						acct = fresh
 						cookieStr, sapisid, xsrfToken = fresh.Cookie, extractSAPISID(fresh.Cookie), tok2
@@ -701,6 +741,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 						}
 						break
 					}
+					err = err2
 				}
 			}
 		}
@@ -865,8 +906,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	if tw != thinkingNormal {
 		inner[96] = 1
 	}
-	applyNoHangSlots(inner, mc.Mode, cookieStr != "",
-		cookieStr != "" && paidAccount(cookieStr, sapisid, xsrfToken, proxyURL, authUser), tw)
+	applyNoHangSlots(inner, mc.Mode, cookieStr != "", paid, tw)
 	// 媒体工具开关。填了服务端就换后端模型出图/出乐（响应里带产物引用，字节要另取）。
 	if mc.Tool > 0 {
 		inner[49] = mc.Tool
@@ -957,7 +997,6 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	}
 
 	// 新协议（#43）：同一个 inner，只换传输层；返回的 raw 已包成老格式，下面的判断原样适用。
-	useWC := rtCfg().WebChannel
 	wcReq := wcRequest{
 		Inner: wcInnerWithoutPrompt(inner), Prompt: prompt,
 		HexID: mc.HexID, Mode: mode, Think: mc.thinkWire(),
@@ -1019,6 +1058,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 				xsrfRetried = true
 				invalidateXSRF(cookieStr)
 				if tok, e := getXSRF(cookieStr, authUser, proxyURL); e == nil {
+					xsrfToken = tok
 					body = buildBody(tok)
 					geminiHeaders = buildGeminiHeaders(cookieStr, sapisid, mc.HexID)
 					setAuthUserHeaders(geminiHeaders, authUser)
@@ -1135,9 +1175,13 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		//
 		// 开了临时对话却被 49=40 废掉、或因视频/音乐没发临时对话时也删：用户要的是「不留会话」，
 		// 没开 auto_delete 也照删。这里在取回产物之后，删了不影响下载。
-		if (rtCfg().AutoDeleteConversation || temporaryChatEligible()) && !tempChatHolds && cookieStr != "" && xsrfToken != "" {
+		if (rtCfg().AutoDeleteConversation || temporaryChatEligible()) && !tempChatHolds && cookieStr != "" {
 			if cid := extractConversationID(string(raw)); cid != "" {
-				go deleteConversation(cid, cookieStr, sapisid, xsrfToken, proxyURL, authUser)
+				go func() {
+					if err := deleteConversation(cid, cookieStr, sapisid, xsrfToken, proxyURL, authUser); err != nil {
+						logf("[autodel] 删会话 %s 失败: %v", cid, err)
+					}
+				}()
 			}
 		}
 		return result, nil
@@ -1716,7 +1760,11 @@ func probeGemini(prompt, proxyURL string) ProbeResult {
 	// probe 是旁路探测，不回写 cookie 健康度：它的失败原因跟 cookie 无关。
 	// 但 at 必须带——否则挂了 cookie 之后连通性探测会一直报 400，假报故障。
 	cookieStr, sapisid := loadCookie()
-	if tok, e := getXSRF(cookieStr, 0, proxyURL); e == nil && tok != "" {
+	if tok, e := getXSRF(cookieStr, 0, proxyURL); e != nil {
+		res.Status = "upstream_error"
+		res.Diagnostic = "登录态或旧接口令牌检查失败：" + explainCookieFailure(e)
+		return res
+	} else if tok != "" {
 		form.Set("at", tok)
 		body = form.Encode()
 	}
