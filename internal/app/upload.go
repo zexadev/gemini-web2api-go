@@ -15,11 +15,19 @@ import (
 // 那条路（同样能传成功），选两步只为跟浏览器一致。
 const uploadHost = "https://push.clients6.google.com/upload/"
 
-// uploadBytes 上传字节，返回引用路径（形如 /contrib_service/ttl_1d/…）。上传不带 mime。
+// uploadBytes 上传原始字节并声明文件 MIME，返回引用路径（形如 /contrib_service/ttl_1d/…）。
 //
 // 匿名也能传成功，但传上去的文件在对话里引用会被回 1100，所以调用方要自己确保有 cookie。
 // proxyURL 必须跟正式请求同一出口，否则在 Google 眼里是两个会话共用文件。
-func uploadBytes(cookie string, authuser int, proxyURL string, data []byte, filename string) (string, error) {
+func uploadBytes(cookie string, authuser int, proxyURL string, data []byte, filename string, mimeTypes ...string) (string, error) {
+	declared := ""
+	if len(mimeTypes) > 0 {
+		declared = mimeTypes[0]
+	}
+	fileMIME, err := resolveFileMIME(filename, declared, data)
+	if err != nil {
+		return "", err
+	}
 	pushID, pctx, err := getUploadTokens(cookie, authuser, proxyURL)
 	if err != nil {
 		return "", fmt.Errorf("取上传页面参数失败: %w", err)
@@ -62,6 +70,7 @@ func uploadBytes(cookie string, authuser int, proxyURL string, data []byte, file
 		"X-Goog-Upload-Command":               "start",
 		"X-Goog-Upload-Protocol":              "resumable",
 		"X-Goog-Upload-Header-Content-Length": strconv.Itoa(len(data)),
+		"X-Goog-Upload-Header-Content-Type":   fileMIME,
 	})
 	status, respHead, body, err := uploadPost(uploadStartURL(authuser), startHeaders,
 		[]byte("File name: "+sanitizeUploadName(filename)), proxyURL)
@@ -78,7 +87,7 @@ func uploadBytes(cookie string, authuser int, proxyURL string, data []byte, file
 
 	// 发字节并 finalize
 	upHeaders := with(map[string]string{
-		"Content-Type":          "application/x-www-form-urlencoded;charset=utf-8",
+		"Content-Type":          fileMIME,
 		"X-Goog-Upload-Command": "upload, finalize",
 		"X-Goog-Upload-Offset":  "0",
 	})

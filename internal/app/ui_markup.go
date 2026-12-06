@@ -13,6 +13,7 @@ import (
 // 2026-11 起上游在正文里直接写组件标签，网页前端把它们渲染成卡片：
 //
 //	<Sequence><Step title=… subtitle=…>正文</Step>…</Sequence>          步骤卡片
+//	<Steps><Step …>…</Step>…</Steps>                                     步骤卡片（同上，另一个名字）
 //	<Carousel><Video component_placeholder_id="youtube_video_N" …/></Carousel>  视频轮播
 //	<ElicitationsGroup message=…><Elicitation label=… query=…/>…</ElicitationsGroup>  追问建议
 //	<FollowUp label=… query=…/>                                         单条追问
@@ -30,7 +31,7 @@ type uiVideo struct {
 }
 
 var uiBlockTags = map[string]bool{
-	"Sequence": true, "Carousel": true, "ElicitationsGroup": true,
+	"Sequence": true, "Steps": true, "Carousel": true, "ElicitationsGroup": true,
 	"FollowUp": true, "TemplateWidget": true,
 }
 
@@ -200,7 +201,7 @@ func uiBlockWellFormed(name, open string, body []string) bool {
 				return false
 			}
 		}
-	case "Sequence":
+	case "Sequence", "Steps":
 		inStep := false
 		for _, l := range body {
 			t := strings.TrimSpace(l)
@@ -222,7 +223,7 @@ func uiBlockWellFormed(name, open string, body []string) bool {
 
 func renderUIBlock(name string, attrs map[string]string, body []string, videos [][]uiVideo) string {
 	switch name {
-	case "Sequence":
+	case "Sequence", "Steps":
 		return renderUISequence(body)
 	case "Carousel":
 		return renderUICarousel(body, videos)

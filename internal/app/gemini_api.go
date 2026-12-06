@@ -58,8 +58,9 @@ type geminiPart struct {
 	Text       string `json:"text,omitempty"`
 	Thought    bool   `json:"thought,omitempty"`
 	InlineData *struct {
-		MimeType string `json:"mimeType"`
-		Data     string `json:"data"`
+		MimeType    string `json:"mimeType"`
+		Data        string `json:"data"`
+		DisplayName string `json:"displayName,omitempty"`
 	} `json:"inlineData,omitempty"`
 	FileData *struct {
 		MimeType string `json:"mimeType"`
@@ -113,8 +114,21 @@ func geminiAPIToMessages(req *geminiAPIRequest) ([]map[string]interface{}, []map
 					"content":      functionResponseText(p.FunctionResponse.Response),
 				})
 			case p.InlineData != nil:
-				part, err := mediaPart(p.InlineData.MimeType,
-					"data:"+p.InlineData.MimeType+";base64,"+p.InlineData.Data)
+				mt, err := normalizeFileMIME(p.InlineData.MimeType)
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				src := "data:" + mt + ";base64," + p.InlineData.Data
+				var part map[string]interface{}
+				if strings.HasPrefix(mt, "image/") || strings.HasPrefix(mt, "video/") {
+					part, err = mediaPart(mt, src)
+				} else {
+					name := p.InlineData.DisplayName
+					if name == "" {
+						name = fmt.Sprintf("%d_%s", len(media)+1, inlineFileName(mt))
+					}
+					part = map[string]interface{}{"type": "input_file", "filename": name, "file_data": src}
+				}
 				if err != nil {
 					return nil, nil, nil, err
 				}
@@ -243,7 +257,7 @@ func functionResponseText(resp interface{}) string {
 }
 
 // mediaPart 按 mime 把图片 / 视频转成 OpenAI content 里的 image_url / video_url。
-// 上游只收这两类附件（见 newMediaUpload），别的类型直接报错，免得被静默丢掉。
+// 远程 fileData 只走图片/视频的下载路径，其他类型要用 inlineData 传字节和文件名。
 func mediaPart(mime, src string) (map[string]interface{}, error) {
 	switch {
 	case strings.HasPrefix(mime, "image/"):
@@ -251,7 +265,7 @@ func mediaPart(mime, src string) (map[string]interface{}, error) {
 	case strings.HasPrefix(mime, "video/"):
 		return map[string]interface{}{"type": "video_url", "video_url": map[string]interface{}{"url": src}}, nil
 	}
-	return nil, fmt.Errorf("%s input not supported: only image/* and video/* parts", mime)
+	return nil, fmt.Errorf("%s input not supported: remote fileData supports image/* and video/*; use inlineData for other files", mime)
 }
 
 // geminiStatus 把 HTTP 状态码映射成 Google 错误体里的 status 字符串。
@@ -374,9 +388,9 @@ func handleGeminiModelItem(w http.ResponseWriter, r *http.Request) {
 // parseGeminiRequest 读请求体并翻成 OpenAI messages。出错时已经写好 400。
 func parseGeminiRequest(w http.ResponseWriter, r *http.Request) (*geminiAPIRequest, []map[string]interface{},
 	[]map[string]interface{}, interface{}, bool) {
-	body, err := io.ReadAll(r.Body)
+	body, status, err := readAPIBody(w, r)
 	if err != nil {
-		writeGeminiError(w, 400, err.Error())
+		writeGeminiError(w, status, err.Error())
 		return nil, nil, nil, nil, false
 	}
 	var req geminiAPIRequest

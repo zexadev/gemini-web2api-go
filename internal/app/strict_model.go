@@ -43,14 +43,41 @@ var (
 	downgradeUntil = map[downgradeKey]time.Time{}
 )
 
+// quotaResetFn 查账号额度用完后的重置时间，便于测试替换。
+var quotaResetFn = accountQuotaReset
+
+// 冷却到重置时间之后再多等一会，免得刚好卡在重置那一秒又被降级。
+const quotaResetMargin = time.Minute
+
+// markDowngraded 先按 strict_model_cooldown_min 冷却，再异步查一次用量（jSf9Qc）：
+// 有额度桶用完时改成冷却到它的重置时间（5 小时桶可能早于固定值，每周桶可能晚得多）；
+// 没用完或查不到就维持固定值。降级时额度还有剩余的不放宽——号没有这个档位时（免费号
+// 请求付费模型）额度一直有剩余、但每次都会降级。异步是为了不拖慢换号重试。
 func markDowngraded(accountID int64, mc ModelConfig) {
 	mins := rtCfg().StrictModelCooldownMin
 	if accountID == 0 || mins <= 0 {
 		return
 	}
+	key := downgradeKey{accountID, mc.Upstream}
+	fixed := time.Now().Add(time.Duration(mins) * time.Minute)
 	downgradeMu.Lock()
-	downgradeUntil[downgradeKey{accountID, mc.Upstream}] = time.Now().Add(time.Duration(mins) * time.Minute)
+	downgradeUntil[key] = fixed
 	downgradeMu.Unlock()
+
+	go func() {
+		reset, ok := quotaResetFn(accountID)
+		if !ok {
+			return
+		}
+		until := reset.Add(quotaResetMargin)
+		downgradeMu.Lock()
+		// 查的这段时间里又被标过一次（或被清掉）就不覆盖，以新的为准。
+		if cur, exists := downgradeUntil[key]; exists && cur.Equal(fixed) {
+			downgradeUntil[key] = until
+		}
+		downgradeMu.Unlock()
+		logf("[strict_model] 账号 #%d 额度已用完，%s 冷却到 %s", accountID, mc.Upstream, until.Format(time.RFC3339))
+	}()
 }
 
 // coolingAccounts 返回正在为 mc 冷却的号，以及其中最早那个还要多久解冻。顺手清掉过期项。

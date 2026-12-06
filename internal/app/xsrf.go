@@ -40,10 +40,22 @@ type xsrfEntry struct {
 	pushID   string // 上传文件用的 Push-ID 头
 	pctx     string // 上传文件用的 X-Client-Pctx 头
 	fetched  time.Time
+	// refreshing：后台提前刷新已经在跑，别再起第二个。
+	refreshing bool
 }
 
 // 页面上的 token 没写明有效期，取个保守值定期重取。
-const xsrfTTL = 20 * time.Minute
+//
+// 满 xsrfRefreshAhead 之后命中缓存的请求照常拿旧 token 立刻返回，同时在后台重抓一次
+// （#112）：否则每过 20 分钟就有一个真实请求要同步等 /app，走代理时多 0.6-1.2 秒。
+// 只由真实请求触发，不定时巡检——没有流量的号不该被一直打 /app。
+const (
+	xsrfTTL          = 20 * time.Minute
+	xsrfRefreshAhead = 15 * time.Minute
+)
+
+// fetchAppTokensFn 便于测试替换。
+var fetchAppTokensFn = fetchAppTokens
 
 var snlm0eRe = regexp.MustCompile(`"SNlM0e":"([^"]{10,200})"`)
 
@@ -147,6 +159,11 @@ func getPageTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, err
 
 	xsrfMu.Lock()
 	if e, ok := xsrfCache[key]; ok && time.Since(e.fetched) < xsrfTTL {
+		if time.Since(e.fetched) >= xsrfRefreshAhead && !e.refreshing {
+			e.refreshing = true
+			xsrfCache[key] = e
+			go refreshXSRF(key, cookie, authuser, proxyURL, e.fetched)
+		}
 		xsrfMu.Unlock()
 		if cookie != "" && !e.signedIn {
 			return xsrfEntry{}, errAccountSignedOut
@@ -154,22 +171,65 @@ func getPageTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, err
 		return e, nil
 	}
 	xsrfMu.Unlock()
+	return fetchAndCachePageTokens(cookie, authuser, proxyURL)
+}
 
-	e, err := fetchAppTokens(cookie, authuser, proxyURL)
+// fetchAndCachePageTokens 重抓并缓存页面，上传缺参数时也通过同一条路径校验登录态。
+func fetchAndCachePageTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, error) {
+	e, err := fetchAppTokensFn(cookie, authuser, proxyURL)
 	if err != nil {
 		return xsrfEntry{}, err
 	}
 	xsrfMu.Lock()
-	xsrfCache[key] = e
+	xsrfCache[xsrfKey(cookie, authuser)] = e
 	xsrfMu.Unlock()
 	return e, nil
 }
 
-// getUploadTokens 取上传要用的 Push-ID / X-Client-Pctx，跟 XSRF token 同一份缓存。
+// refreshXSRF 提前刷新共享页面缓存。网络或解析失败时保留 TTL 内的旧条目；
+// 明确登录失效时作废缓存。已被检测、轮转或其他请求更新的缓存不能被旧刷新覆盖。
+func refreshXSRF(key, cookie string, authuser int, proxyURL string, fetched time.Time) {
+	fresh, err := fetchAppTokensFn(cookie, authuser, proxyURL)
+	xsrfMu.Lock()
+	defer xsrfMu.Unlock()
+	cur, ok := xsrfCache[key]
+	if !ok || !cur.fetched.Equal(fetched) {
+		return
+	}
+	if err != nil {
+		if xsrfErrBlamesCookie(err) {
+			delete(xsrfCache, key)
+			logf("[xsrf] 后台提前刷新发现登录失效，已作废缓存: %v", err)
+			return
+		}
+		cur.refreshing = false
+		xsrfCache[key] = cur
+		logf("[xsrf] 后台提前刷新失败，旧 token 继续用到过期: %v", err)
+		return
+	}
+	xsrfCache[key] = fresh
+}
+
+// getUploadTokens 取上传要用的 Push-ID / X-Client-Pctx，不要求页面里有 SNlM0e。
+// 与生成共享登录态缓存；缓存缺上传参数时重抓，不能只因旧令牌还在就直接返回。
 func getUploadTokens(cookie string, authuser int, proxyURL string) (pushID, pctx string, err error) {
-	e, err := getPageTokens(cookie, authuser, proxyURL)
+	key := xsrfKey(cookie, authuser)
+	xsrfMu.Lock()
+	cached, ok := xsrfCache[key]
+	incomplete := ok && time.Since(cached.fetched) < xsrfTTL && cached.pushID == ""
+	xsrfMu.Unlock()
+
+	var e xsrfEntry
+	if incomplete {
+		e, err = fetchAndCachePageTokens(cookie, authuser, proxyURL)
+	} else {
+		e, err = getPageTokens(cookie, authuser, proxyURL)
+	}
 	if err != nil {
 		return "", "", err
+	}
+	if e.pushID == "" {
+		return "", "", fmt.Errorf("no Push-ID in page (cannot upload files)")
 	}
 	return e.pushID, e.pctx, nil
 }

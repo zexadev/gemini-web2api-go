@@ -141,7 +141,19 @@ func responsesToMessages(req map[string]interface{}) []map[string]interface{} {
 			}
 			role = "user"
 		}
-		messages = append(messages, map[string]interface{}{"role": role, "content": contentToString(item["content"])})
+		content := interface{}(contentToString(item["content"]))
+		// 有附件时保留原数组给 collectImages；纯文本照旧压成字符串。
+		if parts, ok := item["content"].([]interface{}); ok {
+			for _, rawPart := range parts {
+				if part, ok := rawPart.(map[string]interface{}); ok {
+					switch getStr(part, "type") {
+					case "input_file", "file", "input_audio", "input_image", "image_url", "input_video", "video_url":
+						content = parts
+					}
+				}
+			}
+		}
+		messages = append(messages, map[string]interface{}{"role": role, "content": content})
 	}
 	return messages
 }

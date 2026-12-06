@@ -248,10 +248,20 @@ func applyMode8Slots(inner []interface{}) {
 	inner[98] = 1
 }
 
-// applyNoHangSlots 给付费号容易挂起的 mode 补槽，signedIn 为真表示这次带登录 cookie。
-func applyNoHangSlots(inner []interface{}, mode int, signedIn bool) {
+// applyNoHangSlots 给付费号容易挂起的 mode 补槽。signedIn 为真表示这次带登录 cookie，
+// paid 为真表示查到这个号是付费档（jSf9Qc 档位 > 1，见 tier.go），tw 是思考档（header 下标 15）。
+func applyNoHangSlots(inner []interface{}, mode int, signedIn, paid bool, tw int) {
 	if mode == 8 {
 		applyMode8Slots(inner)
+	}
+	// 付费号的 mode 1（4 Hydrogen）/ mode 6（付费号上是 Auto，实测也回报 4 Hydrogen）不带
+	// botguard 时会时不时挂起（#118）。2026-12-02 Ultra 号新旧两版同窗交替各 5 次：不带 49
+	// Hydrogen 一次拖到 48 秒、mode 6 一次 60 秒超时另两次 37 / 48 秒；带 40 全部 5-9 秒。
+	// 看图请求不带 49 这轮 5/5 正常，但它走的也是 mode 1，一并补上。
+	// 思考档不补：不带 49 的 Hydrogen High 这轮 5/5、11-30 3/3 都没挂，带了反而回报普通档。
+	// 免费号不补：免费号不带 49 正常，补了只会让临时对话失效。档位查不到按免费号处理。
+	if signedIn && paid && (mode == 1 || mode == 6) && tw == thinkingNormal {
+		inner[49] = 40
 	}
 	// 4 Neon（mode 3）同理：付费号上不带 botguard（inner[3]/[4]）就挂，inner[49]=40 绕得过去。
 	// 2026-11-30 Ultra 号同一程序交替：不带 49 普通 0/5、-thinking 0/3 全挂到超时；带 40 普通
@@ -272,8 +282,16 @@ func temporaryChatEligible() bool {
 	return rtCfg().TemporaryChat && !rtCfg().MultiTurn
 }
 
+// temporaryChatFor 在 temporaryChatEligible 之上再排除视频和音乐：这两种的产物下载链只在
+// hNvQHb 会话历史里，而临时对话的会话 hNvQHb 只回一个空壳（2026-12-03 Ultra 号，#102：
+// 视频开临时对话 3/3 取回失败、hNvQHb 约 266 字节无下载链，只去掉 inner[45] 那次取回 MP4；
+// 音乐同样失败）。生图不受影响，链接在生成响应里。不留会话改由取回后的自动删会话兜底。
+func temporaryChatFor(tool int) bool {
+	return temporaryChatEligible() && tool != toolVideo && tool != toolMusic
+}
+
 // generationLegacyFeature 判断生成后的必要操作是否依赖旧令牌，避免生成后才发现无法完成。
-func generationLegacyFeature(mc ModelConfig) string {
+func generationLegacyFeature(mc ModelConfig, paid bool) string {
 	switch mc.Tool {
 	case toolMusic:
 		return "取回音乐产物"
@@ -285,11 +303,11 @@ func generationLegacyFeature(mc ModelConfig) string {
 	}
 	// 按实际补槽规则判断临时对话能否生效；49=40 时必须能调用删除 RPC 兜底。
 	inner := make([]interface{}, innerSlots)
-	applyNoHangSlots(inner, mc.Mode, true)
+	applyNoHangSlots(inner, mc.Mode, true, paid, mc.thinkWire())
 	if mc.Tool > 0 {
 		inner[49] = mc.Tool
 	}
-	if temporaryChatEligible() && inner[49] != 40 {
+	if temporaryChatFor(mc.Tool) && inner[49] != 40 {
 		return ""
 	}
 	return "自动删除会话"
@@ -457,17 +475,63 @@ func releaseSlot(proxyID int64) {
 // 比对。帧之间偶尔不满足前缀关系（模型改写、或 clean 掉的 artifact 落在边界
 // 上），这时宁可跳过也不能发——发了就等于把重复内容推给客户端，而已发出的
 // 内容收不回来。漏掉的部分由调用方在结束时用 remainingText 补齐。
-type deltaTracker struct{ emitted string }
+//
+// 已知的一种改写：上游吐 URL 途中先把半截包成 `[http://10.9](http://10.9)`，下一帧
+// 再改成完整链接（#111）。半截链接一旦发出，之后每帧都对不上前缀，整段正文被丢掉。
+// 所以帧尾还没稳定的 URL / 自动链接先扣住不发（trimUnstableTrailingLink），等后面的
+// 字符到了再发；回复真以 URL 结尾的，由收尾的 remainingOf 补发。
+type deltaTracker struct {
+	emitted  string
+	diverged bool // 已记过一次前缀失配，避免每帧刷日志
+}
+
+var (
+	trailingAutoLinkRe = regexp.MustCompile(`\[https?://[^\s\]]+\]\(https?://[^\s)]+\)$`)
+	trailingOpenLinkRe = regexp.MustCompile(`\[https?://[^\s\]]*(?:\]\([^)]*)?$`)
+	trailingBareURLRe  = regexp.MustCompile(`https?://[^\s)\]>` + "`" + `"'<]+$`)
+	// 帧尾半截的引用标记（[ / [cite / [cite: 1 …）：下一帧补全后会被 stripCiteMarkers 删掉，
+	// 先发出去就跟已发正文对不上前缀了。
+	trailingCiteRe = regexp.MustCompile(`\[(?:c(?:i(?:t(?:e(?:_[a-z]*|:[^\]\n]*)?)?)?)?)?$`)
+)
+
+// trimUnstableTrailingLink 去掉帧尾还没稳定的 URL / Markdown 自动链接片段（来自 #111）。
+func trimUnstableTrailingLink(s string) string {
+	for _, re := range []*regexp.Regexp{trailingAutoLinkRe, trailingOpenLinkRe, trailingBareURLRe, trailingCiteRe} {
+		if loc := re.FindStringIndex(s); loc != nil {
+			return s[:loc[0]]
+		}
+	}
+	return s
+}
 
 // Push 吃进一帧的累积全文，返回相对上一次的增量；没有新增或无法安全 diff 时返回 ""。
+// 前缀失配时不猜续发点（猜错会给客户端发重复或缺字的内容），只记一条日志：位置和长度
+// 够判断是哪种改写，不含正文。
 func (d *deltaTracker) Push(fullText string) string {
-	cleaned := cleanGeminiText(fullText)
-	if len(cleaned) <= len(d.emitted) || !strings.HasPrefix(cleaned, d.emitted) {
+	safe := trimUnstableTrailingLink(cleanGeminiText(fullText))
+	if len(safe) <= len(d.emitted) {
 		return ""
 	}
-	delta := cleaned[len(d.emitted):]
-	d.emitted = cleaned
+	if !strings.HasPrefix(safe, d.emitted) {
+		if !d.diverged {
+			d.diverged = true
+			logf("[stream] 上游改写了已发出的正文，之后的增量无法安全转发：已发 %d 字节，新帧 %d 字节，公共前缀 %d 字节",
+				len(d.emitted), len(safe), commonPrefixLen(safe, d.emitted))
+		}
+		return ""
+	}
+	delta := safe[len(d.emitted):]
+	d.emitted = safe
 	return delta
+}
+
+func commonPrefixLen(a, b string) int {
+	n := min(len(a), len(b))
+	i := 0
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	return i
 }
 
 // pinnedAccountError 表示 PinAccountID 指定的号用不了：Err 为 nil 是号被删 / 停用，
@@ -610,11 +674,18 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	// （原来那个「静态代理」字段已并进池子，见 seedProxiesFromConfig）。
 	proxyURL := picked.URL
 	pickedOK := picked.ID > 0 // 是否真用了代理池里的代理
-	legacyFeature := generationLegacyFeature(mc)
+	paid := false // 预检与正式补槽使用同一次档位结果，避免删除要求和实际请求不一致。
 	getToken := func(a *CookieAccount) (string, error) {
 		token, err := getGenerationXSRF(a.Cookie, a.AuthUser, proxyURL, useWC)
-		if err == nil && legacyFeature != "" {
+		if err != nil {
+			return "", err
+		}
+		isPaid := paidAccount(a.Cookie, extractSAPISID(a.Cookie), token, proxyURL, a.AuthUser)
+		if legacyFeature := generationLegacyFeature(mc, isPaid); legacyFeature != "" {
 			err = requireLegacyXSRF(token, legacyFeature)
+		}
+		if err == nil {
+			paid = isPaid
 		}
 		return token, err
 	}
@@ -725,27 +796,32 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		geminiBase(authUser), currentBL(proxyURL), reqid,
 	)
 
-	// 图片附件：上传要 cookie，而且必须走跟正式请求同一个出口，所以排在这里。
+	// 附件上传要 cookie，而且必须走跟正式请求同一个号、同一个出口，所以排在这里。
 	if len(pending) > 0 {
 		if cookieStr == "" {
-			return attrib(fmt.Errorf("image input needs a Google account cookie: " +
+			return attrib(fmt.Errorf("attachment input needs a Google account cookie: " +
 				"anonymous uploads succeed but referencing them in a conversation is " +
 				"rejected upstream. Add a cookie in the admin panel (Cookie pool)"))
 		}
-		nImg, nVid := 0, 0
+		nImg, nVid, nAudio, nFile := 0, 0, 0, 0
 		for _, u := range pending {
-			ref, uerr := uploadBytes(cookieStr, authUser, proxyURL, u.Data, u.Name)
+			ref, uerr := uploadBytes(cookieStr, authUser, proxyURL, u.Data, u.Name, u.Mime)
 			if uerr != nil {
 				return attrib(fmt.Errorf("上传附件 %s 失败: %w", u.Name, uerr))
 			}
 			files = append(files, fileRef{Ref: ref, Name: u.Name, Kind: u.Kind, Mime: u.Mime})
-			if u.Kind == 2 {
-				nVid++
-			} else {
+			switch {
+			case u.Kind == 1:
 				nImg++
+			case u.Kind == 2:
+				nVid++
+			case strings.HasPrefix(u.Mime, "audio/"):
+				nAudio++
+			default:
+				nFile++
 			}
 		}
-		logf("[vision] 上传了 %d 张图 / %d 个视频", nImg, nVid)
+		logf("[attachments] 上传了 %d 张图 / %d 个视频 / %d 个音频 / %d 个文件", nImg, nVid, nAudio, nFile)
 	}
 
 	// prompt 超长时转成文本附件。要等挑完号和出口才能做：上传要 cookie，
@@ -767,7 +843,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	if len(files) > 0 {
 		// 形状逐字取自浏览器抓包：
 		//   [[[路径, 类型, null, mime], "文件名", null×6, [0]], …]
-		// 类型位是 1=图片 / 3=文本文件 —— 拿 1 传文本文件等于告诉服务端"这是张图"。
+		// 类型位是 1=图片 / 2=视频 / 3=普通文件 / 4=音频。
 		refs := make([]interface{}, 0, len(files))
 		for _, f := range files {
 			kind := f.Kind
@@ -811,8 +887,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	inner[41] = []interface{}{1}
 	// 临时对话（#34）：inner[45]=1 让这条不进账号的会话列表、不入训练。只在有登录
 	// cookie 时发——匿名本就不落账号，发了也没意义且没验过。multi_turn 开着时
-	// temporaryChatEligible 直接为假（两者冲突，见那里）。
-	if temporaryChatEligible() && cookieStr != "" {
+	// temporaryChatEligible 直接为假（两者冲突，见那里）。视频、音乐不发，见 temporaryChatFor。
+	tempChat := temporaryChatFor(mc.Tool) && cookieStr != ""
+	if tempChat {
 		inner[45] = 1
 	}
 	inner[53] = 0
@@ -829,14 +906,14 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	if tw != thinkingNormal {
 		inner[96] = 1
 	}
-	applyNoHangSlots(inner, mc.Mode, cookieStr != "")
+	applyNoHangSlots(inner, mc.Mode, cookieStr != "", paid, tw)
 	// 媒体工具开关。填了服务端就换后端模型出图/出乐（响应里带产物引用，字节要另取）。
 	if mc.Tool > 0 {
 		inner[49] = mc.Tool
 	}
 	// 带 49=40 时 inner[45] 临时对话不生效（2026-11-30 Ultra 号：49=40 成功 16 次，会话列表多出 16 条；
 	// 不带 49 的成功请求一条没留），自动删会话不能再以「临时对话开着」为由跳过。
-	tempChatHolds := temporaryChatEligible() && inner[49] != 40
+	tempChatHolds := tempChat && inner[49] != 40
 	// 视频还要在 inner[55] 指定画幅比例：[[16]]=16:9，[[17]]=9:16（抓包）。
 	if mc.Tool == toolVideo {
 		aspect := 16
@@ -1062,7 +1139,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		}
 		// 媒体模型：生成的产物字节不在这条响应里，要用同一套 cookie / 出口再走一遍
 		// hNvQHb + 下载 host 取回。取不到就记 MediaErr，让上层报错而不是返回半成品。
-		if mc.Tool == toolImage || mc.Tool == toolMusic || mc.Tool == toolVideo {
+		// 生图被拒时没有图可取，跳过取回（否则白轮询 hNvQHb 十几秒），由 mediaReply 返回正文。
+		if (mc.Tool == toolImage && imageGenStarted(string(raw))) || mc.Tool == toolMusic || mc.Tool == toolVideo {
 			mime := "image/png"
 			switch mc.Tool {
 			case toolMusic:
@@ -1094,7 +1172,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		// 临时对话（#34）生效时跳过：那条压根没进会话列表，删它是多发一次 RPC 删空气。
 		// 这正是临时对话比 create-then-delete 省的那一次出站请求。
 		//
-		// 开了临时对话却被 49=40 废掉时也删：用户要的是「不留会话」，没开 auto_delete 也照删。
+		// 开了临时对话却被 49=40 废掉、或因视频/音乐没发临时对话时也删：用户要的是「不留会话」，
+		// 没开 auto_delete 也照删。这里在取回产物之后，删了不影响下载。
 		if (rtCfg().AutoDeleteConversation || temporaryChatEligible()) && !tempChatHolds && cookieStr != "" {
 			if cid := extractConversationID(string(raw)); cid != "" {
 				go func() {
@@ -1587,7 +1666,31 @@ var codeArtifactRe = regexp.MustCompile("(?s)```(?:python|javascript|text)\\?cod
 var codeMarkerRe = regexp.MustCompile("```(python|javascript|text)\\?code_(?:reference|stdout)&code_event_index=\\d+")
 
 func cleanGeminiText(text string) string {
-	return strings.TrimSpace(codeArtifactRe.ReplaceAllString(text, ""))
+	return strings.TrimSpace(stripCiteMarkers(codeArtifactRe.ReplaceAllString(text, "")))
+}
+
+// citeMarkerAnyRe 是 citeMarkerRe 去掉行首锚点的版本，在正文里逐处删。
+var citeMarkerAnyRe = regexp.MustCompile(`\[cite(?:_start|_end|:[^\]\n]*)\]`)
+
+// stripCiteMarkers 删掉正文里的引用标记 [cite_start] / [cite_end] / [cite: N]（#125）。
+// 网页端把它们渲染成来源角标或直接隐藏；读附件、读图的回答里常带，原样转发客户端看到的
+// 是裸标记。代码围栏里的不动（那是模型写的代码内容）。
+func stripCiteMarkers(text string) string {
+	if !strings.Contains(text, "[cite") {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	inFence := false
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+			inFence = !inFence
+			continue
+		}
+		if !inFence {
+			lines[i] = citeMarkerAnyRe.ReplaceAllString(l, "")
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func truncate(s string, n int) string {

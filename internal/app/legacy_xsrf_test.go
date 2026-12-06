@@ -12,7 +12,8 @@ import (
 func TestGenerationLegacyFeatureRequirements(t *testing.T) {
 	cases := []struct {
 		name                             string
-		mode, tool                       int
+		mode, tool, think                int
+		paid                             bool
 		autoDelete, temporary, multiTurn bool
 		want                             string
 	}{
@@ -22,6 +23,10 @@ func TestGenerationLegacyFeatureRequirements(t *testing.T) {
 		{name: "temporary chat replaces deletion", mode: 1, autoDelete: true, temporary: true},
 		{name: "Neon temporary chat needs deletion fallback", mode: 3, temporary: true, want: "自动删除会话"},
 		{name: "Carbon temporary chat needs deletion fallback", mode: 8, temporary: true, want: "自动删除会话"},
+		{name: "paid Hydrogen temporary chat needs deletion fallback", mode: 1, paid: true, temporary: true, want: "自动删除会话"},
+		{name: "paid Auto temporary chat needs deletion fallback", mode: 6, paid: true, temporary: true, want: "自动删除会话"},
+		{name: "paid Hydrogen High retains temporary chat", mode: 1, paid: true, think: thinkingExtended, temporary: true},
+		{name: "paid image overrides no hang slot", mode: 1, paid: true, tool: toolImage, temporary: true},
 		{name: "multi turn suppresses temporary chat", mode: 3, temporary: true, multiTurn: true},
 		{name: "multi turn retains explicit deletion", mode: 3, temporary: true, multiTurn: true, autoDelete: true, want: "自动删除会话"},
 		{name: "image can use direct CDN", mode: 1, tool: toolImage},
@@ -35,7 +40,7 @@ func TestGenerationLegacyFeatureRequirements(t *testing.T) {
 			withTestProxySlot(t, Proxy{}, func(c *RuntimeConfig) {
 				c.AutoDeleteConversation, c.TemporaryChat, c.MultiTurn = tc.autoDelete, tc.temporary, tc.multiTurn
 			})
-			if got := generationLegacyFeature(ModelConfig{Mode: tc.mode, Tool: tc.tool}); got != tc.want {
+			if got := generationLegacyFeature(ModelConfig{Mode: tc.mode, Tool: tc.tool, ThinkWire: tc.think}, tc.paid); got != tc.want {
 				t.Fatalf("legacy capability=%q, want %q", got, tc.want)
 			}
 		})
@@ -122,6 +127,8 @@ func TestLegacyFeatureRechecksAfterCookieRotation(t *testing.T) {
 				case r.URL.Host == "push.clients6.google.com" && r.URL.Path == "/upload/":
 					uploadCalls++
 					return nil, uploadReached
+				case r.URL.Host == "gemini.google.com" && r.URL.Query().Get("rpcids") == "jSf9Qc":
+					return generationPage(200, "", testFrame(t, `[6,[],false]`))(r)
 				default:
 					t.Errorf("unexpected upstream request: %s %s", r.Method, r.URL)
 					return nil, fmt.Errorf("unexpected upstream request")
@@ -174,6 +181,7 @@ func TestLegacyOperationsRejectMissingTokenBeforeHTTP(t *testing.T) {
 		{"delete", func() error { return deleteConversation("c_123456", cookie, "s", "", proxy, 0) }},
 		{"history", func() error { _, err := pollHistoryRaw("c_123456", cookie, "s", "", proxy, 0); return err }},
 		{"list", func() error { _, err := listConversations(cookie, "s", "", proxy, 5, 0); return err }},
+		{"usage", func() error { _, err := fetchUsage(cookie, "s", "", proxy, 0); return err }},
 		{"upscale RPC", func() error { _, err := requestUpscale("[]", "c_123456", cookie, "s", "", proxy, 0); return err }},
 		{"upscale download", func() error {
 			_, err := fetchUpscaledImages("", "c_123456", "r_123456", cookie, "s", "", proxy, "image/png", 0)

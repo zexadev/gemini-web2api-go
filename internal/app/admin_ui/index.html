@@ -1204,11 +1204,12 @@ async function saveRtCfg() {
 }
 
 const ERR_BADGE = {
-  upstream_rejected: 'muted', rate_limited_local: 'muted', bad_request: 'muted',
+  upstream_rejected: 'muted', bad_tool_output: 'muted', rate_limited_local: 'muted', bad_request: 'muted',
   blocked_sorry: 'fail', upstream_429: 'fail', upstream_http_error: 'fail', network: 'fail',
 };
 const ERR_DESC = {
   upstream_rejected: '上游返回 200 但没有内容帧。实测是瞬时拒绝，隔几分钟自愈，跟频率/并发/累积次数都无关 —— 重试即可，不用调限流。',
+  bad_tool_output: '模型写的工具调用 JSON 解析不了，报错括号里有围栏长度和出错位置。偶发，重试通常就好；反复出现请带上报错开 issue。',
   rate_limited_local: '本地限流挡下的（slot 满）。要更高产能就在「代理池」加代理。',
   blocked_sorry: '被 Google 重定向到 sorry/index，该出口 IP 进了黑名单。换代理，6-24 小时才恢复。',
   upstream_429: '上游直接 429。同样是出口 IP 嫌疑，换代理。',
@@ -2422,6 +2423,8 @@ const I18N_EN = {
   '窗口内没有失败': 'No failures in this window',
   '上游返回 200 但没有内容帧。实测是瞬时拒绝，隔几分钟自愈，跟频率/并发/累积次数都无关 —— 重试即可，不用调限流。':
     'Upstream returned 200 but no content frames. Measured as a transient rejection that self-heals in a few minutes, unrelated to rate / concurrency / cumulative count — just retry, no need to adjust rate limits.',
+  '模型写的工具调用 JSON 解析不了，报错括号里有围栏长度和出错位置。偶发，重试通常就好；反复出现请带上报错开 issue。':
+    'The model wrote a tool-call JSON that could not be parsed; the error shows the fence length and where parsing failed. Occasional — a retry usually works; if it keeps happening, open an issue with the error.',
   '本地限流挡下的（slot 满）。要更高产能就在「代理池」加代理。':
     'Blocked by local rate limiting (slots full). For more throughput, add proxies on the Proxy Pool page.',
   '被 Google 重定向到 sorry/index，该出口 IP 进了黑名单。换代理，6-24 小时才恢复。':

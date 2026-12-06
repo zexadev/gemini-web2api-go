@@ -92,7 +92,9 @@ func buildPrompt(messages []map[string]interface{}, tools []map[string]interface
 			})
 		}
 		if len(defs) > 0 {
-			defsJSON, _ := json.MarshalIndent(defs, "", "  ")
+			// 紧凑格式：带缩进时几十个工具的定义能多出一倍体积，更容易超过 max_prompt_bytes
+			// 被转成附件（#109）。
+			defsJSON, _ := json.Marshal(defs)
 			rule := "Only use tool_call blocks when needed."
 			switch {
 			case forced != "":
@@ -362,17 +364,22 @@ func partialPrefixLen(s, marker string) int {
 }
 
 // toolFenceEnd 在开围栏之后的文本 s 里找闭合围栏：body 是围栏体的长度，next 是
-// 闭合围栏之后的位置。ok=false 表示还判定不了（流式时等下一帧）或者没闭合。
+// 闭合围栏之后的位置。ok=false 只在流式（final=false）时出现，表示还判定不了、等下一帧。
 //
 // 闭合判据：先按 JSON 解析出围栏体里的一个完整值，它后面的第一个 ``` 才是闭合围栏。
 // 不能直接找第一个 ```：写代码类工具的参数里常带 markdown 代码块，JSON 字符串里的
 // ``` 是原样出现的，按第一个算会把调用截成半截 JSON，后半截漏给客户端。
 //
-// JSON 写坏了（语法错）退回「第一个 ```」。JSON 没写完：流式时等，final 时同样退回
-// 第一个 ```。JSON 语法错在出错的那个字符到达时就能判定，所以流式和 final 对同一份
-// 文本给出同一个闭合位置，闸门已发的内容始终是最终文本的前缀。
+// 严格解析不过（字符串里有裸换行等 #121 修的那类，或 final 时没写完）：按顺序试每个
+// ```，取第一个让围栏体经 decodeToolCallBody 能解析的。旧判据在这里直接取第一个 ```，
+// 参数里带 ```mermaid 这类代码块时就截在内层围栏上，后半截当正文漏出去（#97）。
+// 每个候选能否解析只看它之前的文本，所以流式判定的位置跟 final 一致；判定不了就等，
+// 闸门已发的内容始终是最终文本的前缀。
+//
+// final 时怎么切都解析不了：取下一个开围栏之前的最后一个 ```（见函数末尾）。一个 ```
+// 都没有（没闭合）：返回 body=next=len(s)，整段算围栏吞掉，由调用方当坏围栏处理，
+// 不把半截 JSON 当正文返回。
 func toolFenceEnd(s string, final bool) (body, next int, ok bool) {
-	from := 0
 	dec := json.NewDecoder(strings.NewReader(s))
 	var v json.RawMessage
 	err := dec.Decode(&v)
@@ -387,24 +394,57 @@ func toolFenceEnd(s string, final bool) (body, next int, ok bool) {
 		if !final && strings.HasPrefix(toolFenceClose, rest) {
 			return 0, 0, false
 		}
-		from = off
-	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+		if j := strings.Index(s[off:], toolFenceClose); j >= 0 {
+			return off + j, off + j + len(toolFenceClose), true
+		}
 		if !final {
 			return 0, 0, false
 		}
-	}
-	j := strings.Index(s[from:], toolFenceClose)
-	if j < 0 {
+		return len(s), len(s), true
+	case !final && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)):
 		return 0, 0, false
 	}
-	return from + j, from + j + len(toolFenceClose), true
+	for from := 0; ; {
+		j := strings.Index(s[from:], toolFenceClose)
+		if j < 0 {
+			break
+		}
+		at := from + j
+		if raw, _ := decodeToolCallBody(strings.TrimSpace(s[:at])); raw != nil {
+			return at, at + len(toolFenceClose), true
+		}
+		from = at + len(toolFenceClose)
+	}
+	if !final {
+		return 0, 0, false
+	}
+	// 怎么切都解析不了：取下一个开围栏之前的最后一个 ```。单纯写坏的围栏只有一个 ```，
+	// 后面的正文照常保留；参数里带代码块又写坏的，最后一个才是真闭合，不漏半截 JSON。
+	limit := len(s)
+	if k := strings.Index(s, toolFenceOpen); k >= 0 {
+		limit = k
+	}
+	if j := strings.LastIndex(s[:limit], toolFenceClose); j >= 0 {
+		return j, j + len(toolFenceClose), true
+	}
+	return len(s), len(s), true
 }
 
 // parseToolCalls extracts ```tool_call``` blocks. Returns clean text + tool_calls.
 //
 // 围栏内不强求前后换行——模型有时吐 ```tool_call\n{...}\n```、有时一行内；内容交给
-// JSON 解析。闭合位置见 toolFenceEnd。解析不出的围栏也从正文里去掉，未闭合的原样留下。
+// JSON 解析。闭合位置见 toolFenceEnd。解析不出的围栏也从正文里去掉；没有可用闭合的
+// 围栏连同它后面的文本一起去掉，原因记进 dropped。
 func parseToolCalls(text string) (string, []ToolCall) {
+	text, calls, _ := parseToolCallsDiag(text)
+	return text, calls
+}
+
+// parseToolCallsDiag 同 parseToolCalls，另外返回最后一个被丢弃的围栏为什么被丢：
+// 围栏体长度 + JSON 错误（带偏移）或「没有工具名」，不含围栏正文。没丢过围栏时为空。
+// 回复只剩坏围栏时拿它拼进报错，才分得清是哪种坏法（#121）。
+func parseToolCallsDiag(text string) (string, []ToolCall, string) {
+	var dropped string
 	var toolCalls []ToolCall
 	var clean strings.Builder
 	rest := text
@@ -414,18 +454,23 @@ func parseToolCalls(text string) (string, []ToolCall) {
 			break
 		}
 		after := rest[i+len(toolFenceOpen):]
-		body, next, ok := toolFenceEnd(after, true)
-		if !ok {
-			break
-		}
+		body, next, _ := toolFenceEnd(after, true)
+		unclosed := body == len(after)
 		clean.WriteString(rest[:i])
 		rest = after[next:]
-		var raw map[string]interface{}
-		if err := json.Unmarshal([]byte(strings.TrimSpace(after[:body])), &raw); err != nil || raw == nil {
+		bodyText := strings.TrimSpace(after[:body])
+		raw, err := decodeToolCallBody(bodyText)
+		if raw == nil {
+			if unclosed {
+				dropped = fmt.Sprintf("tool_call fence not closed, body %d bytes: %s", len(bodyText), jsonErrDetail(err))
+			} else {
+				dropped = fmt.Sprintf("tool_call body %d bytes: %s", len(bodyText), jsonErrDetail(err))
+			}
 			continue
 		}
 		name := toolCallName(raw)
 		if name == "" {
+			dropped = fmt.Sprintf("tool_call body %d bytes: no tool name", len(bodyText))
 			continue
 		}
 		toolCalls = append(toolCalls, ToolCall{
@@ -438,7 +483,118 @@ func parseToolCalls(text string) (string, []ToolCall) {
 		})
 	}
 	clean.WriteString(rest)
-	return strings.TrimSpace(clean.String()), toolCalls
+	return strings.TrimSpace(clean.String()), toolCalls, dropped
+}
+
+// decodeToolCallBody 解析围栏体。先严格解析；失败了才按 repairToolJSON 修一遍再解析一次，
+// 所以本来就合法的 JSON 一个字节都不会被改。两次都不行返回 nil 和严格解析的错误
+// （原文的错位置，比修过之后的更好对照）；body 是 null 等非对象时错误为 nil。
+func decodeToolCallBody(body string) (map[string]interface{}, error) {
+	var raw map[string]interface{}
+	strictErr := json.Unmarshal([]byte(body), &raw)
+	if strictErr == nil && raw != nil {
+		return raw, nil
+	}
+	raw = nil
+	if err := json.Unmarshal([]byte(repairToolJSON(body)), &raw); err == nil && raw != nil {
+		return raw, nil
+	}
+	return nil, strictErr
+}
+
+// jsonErrDetail 把 JSON 错误写成一行，语法错带上字节偏移。
+func jsonErrDetail(err error) string {
+	if err == nil {
+		return "not a JSON object"
+	}
+	var se *json.SyntaxError
+	if errors.As(err, &se) {
+		return fmt.Sprintf("%s at offset %d", se.Error(), se.Offset)
+	}
+	return err.Error()
+}
+
+// citeMarkerRe 匹配网页端的引用标记：[cite_start] / [cite_end] / [cite: 1, 2]。
+// 历史转成附件（message.txt）后，上游引用附件内容时会把它们插进回复，落在
+// 工具调用 JSON 的外面就让整个围栏解析失败（#121）。
+var citeMarkerRe = regexp.MustCompile(`^\[cite(?:_start|_end|:[^\]\n]*)\]`)
+
+// repairToolJSON 修模型写工具调用 JSON 时的几种常见错，只在严格解析失败后调用：
+//   - 字符串外面的引用标记删掉；字符串里面的不动（那是参数内容，严格解析本来就能过）
+//   - 字符串里的裸换行 / 制表符等控制字符转义
+//   - 字符串里的 \' 改成 '（JSON 没有这个转义，是照 JS / shell 习惯写的）
+//   - 其余不合法的转义（\$、\x、不够 4 位十六进制的 \u）把反斜杠保留成字面值
+func repairToolJSON(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 16)
+	inStr := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !inStr {
+			if c == '[' {
+				if m := citeMarkerRe.FindString(s[i:]); m != "" {
+					i += len(m) - 1
+					continue
+				}
+			}
+			if c == '"' {
+				inStr = true
+			}
+			b.WriteByte(c)
+			continue
+		}
+		switch {
+		case c == '"':
+			inStr = false
+			b.WriteByte(c)
+		case c == '\\':
+			var n byte
+			if i+1 < len(s) {
+				n = s[i+1]
+			}
+			switch {
+			case n != 0 && strings.IndexByte(`"\/bfnrt`, n) >= 0:
+				b.WriteByte(c)
+				b.WriteByte(n)
+				i++
+			case n == 'u' && i+6 <= len(s) && isHex4(s[i+2:i+6]):
+				b.WriteString(s[i : i+6])
+				i += 5
+			case n == '\'':
+				b.WriteByte('\'')
+				i++
+			default:
+				b.WriteString(`\\`)
+			}
+		case c < 0x20:
+			switch c {
+			case '\n':
+				b.WriteString(`\n`)
+			case '\r':
+				b.WriteString(`\r`)
+			case '\t':
+				b.WriteString(`\t`)
+			default:
+				fmt.Fprintf(&b, `\u%04x`, c)
+			}
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func isHex4(s string) bool {
+	if len(s) != 4 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 // toolCallNameKeys 是模型写工具名时用过的键。

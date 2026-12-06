@@ -510,3 +510,11 @@ func TestCallGeminiConvAppendsUnrequestedMedia(t *testing.T) {
 		t.Fatalf("应返回正文加图片，得到 text=%q err=%v", text, err)
 	}
 }
+
+func TestParseConvIDsCandidateInWrappedPayload(t *testing.T) {
+	raw := conversationTestRaw(t, "example answer")
+	cid, rid, rcid, _ := parseConvIDs(raw)
+	if cid != "c_test" || rid != "r_test" || rcid != "rc_test" {
+		t.Fatalf("got %q, %q, %q", cid, rid, rcid)
+	}
+}

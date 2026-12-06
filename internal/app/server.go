@@ -4,13 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
 )
 
-const Version = "4.33.1"
+const Version = "4.34.1"
 
 func writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	body, _ := json.Marshal(data)
@@ -122,8 +121,10 @@ func rejectUnsupported(req map[string]interface{}, messages []map[string]interfa
 						"uploads succeed but referencing them in a conversation is rejected " +
 						"upstream. Add a cookie in the admin panel (Cookie pool)")
 				}
-			case "input_audio":
-				return fmt.Errorf("audio input not supported")
+			case "input_audio", "file", "input_file":
+				if !hasCookie() {
+					return fmt.Errorf("file/audio input needs a Google account cookie. Add a cookie in the admin panel (Cookie pool)")
+				}
 			}
 		}
 	}
@@ -151,18 +152,11 @@ func callGemini(prompt, latest string, mc ModelConfig, tools []map[string]interf
 		}
 		return doc, nil, res, nil
 	}
-	// 媒体模型（生图/音乐）：生成 200 了但产物字节没取回来，直接报错而不是返回一个
-	// 只有文字没有图的半成品 —— 客户端要的就是那张图/那段乐。
 	if mc.Tool == toolImage || mc.Tool == toolMusic || mc.Tool == toolVideo {
-		if len(res.Artifacts) == 0 {
-			cause := res.MediaErr
-			if cause == nil {
-				cause = errors.New("媒体产物取回失败")
-			}
-			return "", nil, res, fmt.Errorf("media generation succeeded but artifact retrieval failed: %w", cause)
+		text, err := mediaReply(mc, text, res)
+		if err != nil {
+			return "", nil, res, err
 		}
-		// 产物以 base64 data URL 追加到正文（可能没正文，只有图/乐/视频）。
-		text = appendArtifactMarkdown(text, res.Artifacts)
 		return text, nil, res, nil
 	}
 	// 文本模型被上游切去生图 / 音乐（#105）：产物照样附在正文后面。
@@ -181,16 +175,39 @@ func callGemini(prompt, latest string, mc ModelConfig, tools []map[string]interf
 		return "", nil, res, fmt.Errorf("upstream returned no content frame (raw %d bytes)", len(res.Raw))
 	}
 	var toolCalls []ToolCall
+	var dropped string
 	if len(tools) > 0 {
-		text, toolCalls = parseToolCalls(text)
+		text, toolCalls, dropped = parseToolCallsDiag(text)
 	}
 	// 回复只有一个解析不了的 ```tool_call``` 围栏（JSON 写坏 / 没有工具名）时，
 	// parseToolCalls 剥掉围栏后正文为空、也没有调用。跟 callGeminiConv 一样报错，
 	// 不能回 200 + content:null 且不带 tool_calls —— 客户端看不出请求其实失败了。
+	// raw 是整个上游流的字节数（每帧带累积全文），围栏本身的长度和坏法看 dropped。
 	if text == "" && len(toolCalls) == 0 {
-		return "", nil, res, fmt.Errorf("upstream reply had only an unparseable tool_call block (raw %d bytes)", len(res.Raw))
+		return "", nil, res, fmt.Errorf("upstream reply had only an unparseable tool_call block (%s; raw %d bytes)", dropped, len(res.Raw))
 	}
 	return text, toolCalls, res, nil
+}
+
+// mediaReply 组装媒体模型（生图/音乐/视频）的回复。
+// 媒体模型（生图/音乐）：生成 200 了但产物字节没取回来，直接报错而不是返回一个
+// 只有文字没有图的半成品 —— 客户端要的就是那张图/那段乐。
+//
+// 生图请求上游没开始出图（拒绝、反问）时，回的就是一段文字：原样返回，不当成取回失败（#107）。
+func mediaReply(mc ModelConfig, text string, res *StreamResult) (string, error) {
+	if len(res.Artifacts) == 0 {
+		if mc.Tool == toolImage && text != "" && !imageGenStarted(res.Raw) {
+			return text, nil
+		}
+		cause := res.MediaErr
+		if cause == nil {
+			cause = errors.New("媒体产物取回失败")
+		}
+		return "", fmt.Errorf("media generation succeeded but artifact retrieval failed: %w", cause)
+	}
+	// 产物以 base64 data URL 追加到正文（可能没正文，只有图/乐/视频）。
+	text = appendArtifactMarkdown(text, res.Artifacts)
+	return text, nil
 }
 
 // recordRequest writes one row of metadata to the requests table.
@@ -231,9 +248,9 @@ func recordRequest(endpoint, model, prompt, response string, res *StreamResult, 
 }
 
 func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
+	body, status, err := readAPIBody(w, r)
 	if err != nil {
-		writeJSON(w, 400, map[string]interface{}{"error": map[string]string{"message": err.Error()}})
+		writeJSON(w, status, map[string]interface{}{"error": map[string]string{"message": err.Error()}})
 		return
 	}
 	var req map[string]interface{}
@@ -458,14 +475,16 @@ func remainingOf(full, emitted string) string {
 		return full[len(emitted):]
 	}
 	// 前缀对不上（上游中途改写过），已发的收不回，不再补发以免重复。
+	logf("[stream] 收尾补发放弃：已发内容不是最终正文的前缀（已发 %d 字节，最终 %d 字节，公共前缀 %d 字节）",
+		len(emitted), len(full), commonPrefixLen(full, emitted))
 	return ""
 }
 
 // handleResponses implements OpenAI's /v1/responses (Codex CLI format).
 func handleResponses(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
+	body, status, err := readAPIBody(w, r)
 	if err != nil {
-		writeJSON(w, 400, map[string]interface{}{"error": map[string]string{"message": err.Error()}})
+		writeJSON(w, status, map[string]interface{}{"error": map[string]string{"message": err.Error()}})
 		return
 	}
 	var req map[string]interface{}

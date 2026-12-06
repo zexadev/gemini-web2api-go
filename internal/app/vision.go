@@ -13,7 +13,7 @@ import (
 // 读图 / 读视频：把客户端传来的图片或视频上传成附件，再在对话里引用。
 //
 // 只有登录态可用 —— 匿名能把文件传上去，但一引用就被服务端回 1100。
-// 附件类型位：1=图片、2=视频、3=文本文件，跟上传和引用共用一套（见 gemini.go 文件元组）。
+// 附件类型位：1=图片、2=视频、3=普通文件、4=音频，跟上传和引用共用一套（见 gemini.go 文件元组）。
 // 视频实测（抓包）：上传同一条 resumable、payload 文件元组第 2 位填 2、mime video/mp4，
 // 模型能读出视频内容（回「这是一个包含图标动画的短片」）。
 
@@ -31,16 +31,29 @@ type pendingUpload struct {
 	Data []byte
 	Name string
 	Mime string
-	Kind int // 1=图片，2=视频，3=文本/普通文件
+	Kind int // 1=图片，2=视频，3=普通文件，4=音频
 }
 
-// collectImages 从 OpenAI 格式的 messages 里把图片抠出来。
+// collectImages 从 OpenAI 格式的 messages 里收集附件（图片、视频、文档、音频）。
 //
-// 认两种写法：content 数组里的 image_url（OpenAI Chat）和 input_image（Responses）。
+// 文档/音频认 file、input_file 和 Chat 的 input_audio；图片/视频认 image_url、input_image、
+// video_url、input_video。
 // 图片来源支持 data URL 和 http(s) 链接，后者会下载下来再传 —— 直接把链接给上游
 // 是不行的，它只认自己存储里的附件。
 func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendingUpload, error) {
 	var out []pendingUpload
+	totalBytes := 0
+	appendUpload := func(file pendingUpload) error {
+		if len(out) >= maxAttachmentFiles {
+			return fmt.Errorf("at most %d attachments per request", maxAttachmentFiles)
+		}
+		totalBytes += len(file.Data)
+		if totalBytes > maxAttachmentBytes {
+			return fmt.Errorf("attachments exceed the %d MiB total inline limit", maxAttachmentBytes>>20)
+		}
+		out = append(out, file)
+		return nil
+	}
 	for _, m := range messages {
 		parts, ok := m["content"].([]interface{})
 		if !ok {
@@ -53,6 +66,39 @@ func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendin
 			}
 			var src string
 			switch getStr(cm, "type") {
+			case "input_audio":
+				if len(out) >= maxAttachmentFiles {
+					return nil, fmt.Errorf("at most %d attachments per request", maxAttachmentFiles)
+				}
+				audio, ok := cm["input_audio"].(map[string]interface{})
+				if !ok {
+					return nil, fmt.Errorf("audio %d: expected input_audio object", len(out)+1)
+				}
+				format := strings.ToLower(getStr(audio, "format"))
+				mt := map[string]string{"wav": "audio/wav", "mp3": "audio/mpeg"}[format]
+				if mt == "" {
+					return nil, fmt.Errorf("audio %d: input_audio format must be wav or mp3", len(out)+1)
+				}
+				file, err := materializeDocument(map[string]interface{}{"type": "input_file", "filename": fmt.Sprintf("audio%d.%s", len(out)+1, format), "mime_type": mt, "file_data": getStr(audio, "data")}, len(out)+1)
+				if err != nil {
+					return nil, err
+				}
+				if err := appendUpload(file); err != nil {
+					return nil, err
+				}
+				continue
+			case "file", "input_file":
+				if len(out) >= maxAttachmentFiles {
+					return nil, fmt.Errorf("at most %d attachments per request", maxAttachmentFiles)
+				}
+				file, err := materializeDocument(cm, len(out)+1)
+				if err != nil {
+					return nil, err
+				}
+				if err := appendUpload(file); err != nil {
+					return nil, err
+				}
+				continue
 			case "image_url":
 				if iu, ok := cm["image_url"].(map[string]interface{}); ok {
 					src = getStr(iu, "url")
@@ -75,11 +121,16 @@ func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendin
 			if strings.TrimSpace(src) == "" {
 				continue
 			}
+			if len(out) >= maxAttachmentFiles {
+				return nil, fmt.Errorf("at most %d attachments per request", maxAttachmentFiles)
+			}
 			img, err := materializeImage(src, proxyURL, len(out)+1)
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, img)
+			if err := appendUpload(img); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return out, nil
@@ -187,6 +238,7 @@ func fetchImage(src, proxyURL string, idx int) (pendingUpload, error) {
 // newMediaUpload 按 mime 决定这是图片还是视频：
 //   - video/* → 附件类型位 2（跟抓包一致：文件元组 [路径,2,null,"video/mp4"]），上限 maxVideoBytes；
 //   - 其余当图片 → 类型位 1，上限 maxImageBytes。
+//
 // 类型位 1/2 是服务端认媒体种类的开关，填错模型就按错的类型解析附件。
 func newMediaUpload(data []byte, mime string, idx int) (pendingUpload, error) {
 	if len(data) == 0 {
