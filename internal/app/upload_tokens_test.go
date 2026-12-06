@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 type uploadPageTransport func(*http.Request) (*http.Response, error)
@@ -96,5 +98,122 @@ func TestUploadParameterErrors(t *testing.T) {
 				t.Fatalf("missing Push-ID/fetch error swallowed: %v", err)
 			}
 		})
+	}
+}
+
+func TestUploadRefetchClearsConfirmedSignOut(t *testing.T) {
+	calls := 0
+	proxy := withUploadTransport(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		return generationPage(200, "", `{"Lz8rbb":false}`)(r)
+	})
+	const cookie = "SAPISID=upload-refetch-signout; OSID=test"
+	xsrfMu.Lock()
+	xsrfCache[xsrfKey(cookie, 0)] = xsrfEntry{signedIn: true, token: "cached-token", fetched: time.Now()}
+	xsrfMu.Unlock()
+	t.Cleanup(func() { invalidateXSRF(cookie) })
+	if _, _, err := getUploadTokens(cookie, 0, proxy); !errors.Is(err, errAccountSignedOut) {
+		t.Fatalf("upload must report the page's explicit sign-out: %v", err)
+	}
+	xsrfMu.Lock()
+	_, cached := xsrfCache[xsrfKey(cookie, 0)]
+	xsrfMu.Unlock()
+	if cached {
+		t.Error("upload refetch retained a cached signed-in conclusion after explicit sign-out")
+	}
+	if _, err := getGenerationXSRF(cookie, 0, proxy, true); !errors.Is(err, errAccountSignedOut) || calls != 2 {
+		t.Fatalf("next generation must recheck the page and reject sign-out: calls=%d error=%v", calls, err)
+	}
+}
+
+func TestUploadRefetchPreservesCacheOnInconclusiveFailure(t *testing.T) {
+	for _, parseError := range []bool{false, true} {
+		t.Run(fmt.Sprintf("parseError=%v", parseError), func(t *testing.T) {
+			calls := 0
+			proxy := withUploadTransport(t, func(r *http.Request) (*http.Response, error) {
+				calls++
+				if !parseError {
+					return nil, io.EOF
+				}
+				return generationPage(200, "", `{}`)(r)
+			})
+			cookie := fmt.Sprintf("SAPISID=upload-refetch-unknown-%v; OSID=test", parseError)
+			xsrfMu.Lock()
+			xsrfCache[xsrfKey(cookie, 0)] = xsrfEntry{signedIn: true, token: "cached-token", fetched: time.Now()}
+			xsrfMu.Unlock()
+			t.Cleanup(func() { invalidateXSRF(cookie) })
+			if _, _, err := getUploadTokens(cookie, 0, proxy); err == nil || xsrfErrBlamesCookie(err) {
+				t.Fatalf("inconclusive upload check must fail without blaming the cookie: %v", err)
+			}
+			if token, err := getGenerationXSRF(cookie, 0, proxy, true); err != nil || token != "cached-token" || calls != 1 {
+				t.Fatalf("inconclusive failure changed the unexpired cache: token=%q calls=%d error=%v", token, calls, err)
+			}
+		})
+	}
+}
+
+func TestUploadRefetchDiscardsOutdatedResults(t *testing.T) {
+	for _, newerPage := range []bool{false, true} {
+		for _, signedOutResponse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("newerPage=%v/signedOut=%v", newerPage, signedOutResponse), func(t *testing.T) {
+				started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				var releaseOnce sync.Once
+				unblock := func() { releaseOnce.Do(func() { close(release) }) }
+				proxy := withUploadTransport(t, func(r *http.Request) (*http.Response, error) {
+					close(started)
+					<-release
+					if signedOutResponse {
+						return generationPage(200, "", `{"Lz8rbb":false}`)(r)
+					}
+					return generationPage(200, "", `{"Lz8rbb":true,"SNlM0e":"old-response:1234567890","qKIAYe":"old-push"}`)(r)
+				})
+				cookie := fmt.Sprintf("SAPISID=upload-refetch-order-%v-%v; OSID=test", newerPage, signedOutResponse)
+				key := xsrfKey(cookie, 0)
+				xsrfMu.Lock()
+				xsrfCache[key] = xsrfEntry{signedIn: true, token: "cached-token", fetched: time.Now().Add(-time.Minute)}
+				xsrfMu.Unlock()
+				t.Cleanup(func() {
+					unblock()
+					select {
+					case <-done:
+					case <-time.After(time.Second):
+						t.Error("upload refetch did not stop")
+					}
+					invalidateXSRF(cookie)
+				})
+				var push string
+				var err error
+				go func() { push, _, err = getUploadTokens(cookie, 0, proxy); close(done) }()
+				select {
+				case <-started:
+				case <-time.After(time.Second):
+					t.Fatal("upload refetch did not start")
+				}
+				invalidateXSRF(cookie)
+				if newerPage {
+					xsrfMu.Lock()
+					xsrfCache[key] = xsrfEntry{signedIn: true, token: "new-token", pushID: "new-push", fetched: time.Now()}
+					xsrfMu.Unlock()
+				}
+				unblock()
+				select {
+				case <-done:
+				case <-time.After(time.Second):
+					t.Fatal("upload refetch did not finish")
+				}
+				xsrfMu.Lock()
+				cached, exists := xsrfCache[key]
+				xsrfMu.Unlock()
+				if newerPage {
+					if err != nil || push != "new-push" || !exists || cached.token != "new-token" {
+						t.Fatalf("outdated response replaced or rejected the newer page: push=%q cached=%+v error=%v", push, cached, err)
+					}
+				} else {
+					if exists || err == nil || xsrfErrBlamesCookie(err) {
+						t.Fatalf("invalidated page was reused or wrongly blamed: cached=%v push=%q error=%v", exists, push, err)
+					}
+				}
+			})
+		}
 	}
 }

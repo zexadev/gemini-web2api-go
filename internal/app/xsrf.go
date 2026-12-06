@@ -175,14 +175,33 @@ func getPageTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, err
 }
 
 // fetchAndCachePageTokens 重抓并缓存页面，上传缺参数时也通过同一条路径校验登录态。
+// 已有条目在等待期间失效或被替换时，丢弃这次抓取结果，避免旧响应回写登录态。
 func fetchAndCachePageTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, error) {
+	key := xsrfKey(cookie, authuser)
+	xsrfMu.Lock()
+	previous, hadPrevious := xsrfCache[key]
+	xsrfMu.Unlock()
+
 	e, err := fetchAppTokensFn(cookie, authuser, proxyURL)
+	xsrfMu.Lock()
+	defer xsrfMu.Unlock()
+	current, exists := xsrfCache[key]
+	if exists != hadPrevious || (exists && !current.fetched.Equal(previous.fetched)) {
+		if exists && time.Since(current.fetched) < xsrfTTL {
+			if cookie != "" && !current.signedIn {
+				return xsrfEntry{}, errAccountSignedOut
+			}
+			return current, nil
+		}
+		return xsrfEntry{}, errors.New("fetch /app: cached page changed during fetch")
+	}
 	if err != nil {
+		if xsrfErrBlamesCookie(err) {
+			delete(xsrfCache, key)
+		}
 		return xsrfEntry{}, err
 	}
-	xsrfMu.Lock()
-	xsrfCache[xsrfKey(cookie, authuser)] = e
-	xsrfMu.Unlock()
+	xsrfCache[key] = e
 	return e, nil
 }
 
