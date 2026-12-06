@@ -157,6 +157,9 @@ func downloadUpscaled(u, cookie, proxyURL, defaultMime string, authuser int) (st
 
 // requestUpscale 发一次 c8o8Fe，返回放大图的下载链。
 func requestUpscale(params, cid, cookie, sapisid, xsrf, proxyURL string, authuser int) (string, error) {
+	if err := requireLegacyXSRF(xsrf, "图片放大"); err != nil {
+		return "", err
+	}
 	freq, _ := json.Marshal([]interface{}{[]interface{}{[]interface{}{"c8o8Fe", params, nil, "generic"}}})
 	form := url.Values{}
 	form.Set("f.req", string(freq))
@@ -192,8 +195,11 @@ func requestUpscale(params, cid, cookie, sapisid, xsrf, proxyURL string, authuse
 // fetchUpscaledImages 对响应里每张生成图请求放大并下载。任何一张失败就整体返回错误，
 // 由调用方退回原来的下载方式（不重新生成）。
 func fetchUpscaledImages(raw, cid, rid, cookie, sapisid, xsrf, proxyURL, defaultMime string, authuser int) ([]MediaArtifact, error) {
-	if cid == "" || rid == "" || xsrf == "" {
-		return nil, fmt.Errorf("缺会话 id / 回复 id / XSRF，无法请求放大")
+	if err := requireLegacyXSRF(xsrf, "图片放大"); err != nil {
+		return nil, err
+	}
+	if cid == "" || rid == "" {
+		return nil, fmt.Errorf("缺会话 id / 回复 id，无法请求放大")
 	}
 	blocks := findImageGenBlocks(raw)
 	_, _, rcid, _ := parseConvIDs(raw)

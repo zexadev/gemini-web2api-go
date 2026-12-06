@@ -137,7 +137,7 @@ func filterDownloadCookies(cookie string) string {
 func fetchMediaArtifacts(tool int, raw, cid, rid, cookie, sapisid, xsrf, proxyURL, defaultMime string, authuser int) ([]MediaArtifact, string, error) {
 	if tool == toolImage {
 		// 放大（#62）失败一律退回原来的下载，不重新生成。
-		if rtCfg().ImageUpscale && xsrf != "" {
+		if rtCfg().ImageUpscale {
 			arts, err := fetchUpscaledImages(raw, cid, rid, cookie, sapisid, xsrf, proxyURL, defaultMime, authuser)
 			if err == nil && len(arts) > 0 {
 				return arts, "", nil
@@ -290,7 +290,11 @@ func fetchImageArtifacts(raw, cid, cookie, sapisid, xsrf, proxyURL, defaultMime 
 	urls := collectImageURLs(raw)
 	if len(urls) == 0 {
 		for i := 0; i < 6; i++ {
-			if body, err := pollHistoryRaw(cid, cookie, sapisid, xsrf, proxyURL, authuser); err == nil {
+			body, err := pollHistoryRaw(cid, cookie, sapisid, xsrf, proxyURL, authuser)
+			if errors.Is(err, errMissingXSRFToken) {
+				return nil, err
+			}
+			if err == nil {
 				if u := collectImageURLs(body); len(u) > 0 {
 					urls = u
 					break
@@ -342,6 +346,11 @@ func fetchDownloadArtifacts(cid, rid, cookie, sapisid, xsrf, proxyURL, defaultMi
 	maxPolls int, interval time.Duration, authuser int) ([]MediaArtifact, string, error) {
 	if cid == "" {
 		return nil, "", fmt.Errorf("没拿到会话 id，无法定位产物")
+	}
+	if cookie != "" {
+		if err := requireLegacyXSRF(xsrf, "取回音乐/视频产物"); err != nil {
+			return nil, "", err
+		}
 	}
 	var dlURLs []string
 	rcid := ""
@@ -505,6 +514,11 @@ func turnReplyText(body string) (string, bool) {
 
 // pollHistoryRaw 调一次 hNvQHb 取会话历史，返回原始响应体。
 func pollHistoryRaw(cid, cookie, sapisid, xsrf, proxyURL string, authuser int) (string, error) {
+	if cookie != "" {
+		if err := requireLegacyXSRF(xsrf, "读取会话历史"); err != nil {
+			return "", err
+		}
+	}
 	inner, _ := json.Marshal([]interface{}{cid, 10, nil, 1, []interface{}{0}, []interface{}{4}, nil, 1})
 	freq, _ := json.Marshal([]interface{}{[]interface{}{[]interface{}{"hNvQHb", string(inner), nil, "generic"}}})
 	form := url.Values{}
@@ -540,7 +554,10 @@ func pollHistoryRaw(cid, cookie, sapisid, xsrf, proxyURL string, authuser int) (
 //
 // 只登录态可用（匿名没有 XSRF、会话也没落到账号里）。best-effort：删失败只记日志，
 // 不影响已经返给客户端的响应。
-func deleteConversation(cid, cookie, sapisid, xsrf, proxyURL string, authuser int) {
+func deleteConversation(cid, cookie, sapisid, xsrf, proxyURL string, authuser int) error {
+	if err := requireLegacyXSRF(xsrf, "删除会话"); err != nil {
+		return err
+	}
 	inner, _ := json.Marshal([]interface{}{cid})
 	freq, _ := json.Marshal([]interface{}{[]interface{}{[]interface{}{"GzXR5e", string(inner), nil, "generic"}}})
 	form := url.Values{}
@@ -555,14 +572,13 @@ func deleteConversation(cid, cookie, sapisid, xsrf, proxyURL string, authuser in
 	delete(headers, "x-goog-ext-525001261-jspb")
 	status, _, body, err := uploadPost(endpoint, headers, []byte(form.Encode()), proxyURL)
 	if err != nil {
-		logf("[autodel] 删会话 %s 失败: %v", cid, err)
-		return
+		return err
 	}
 	if status != 200 {
-		logf("[autodel] 删会话 %s 返回 HTTP %d: %s", cid, status, truncate(string(body), 120))
-		return
+		return fmt.Errorf("删除会话返回 HTTP %d: %s", status, truncate(string(body), 120))
 	}
 	logf("[autodel] 已删会话 %s", cid)
+	return nil
 }
 
 // walkFramesForURLs 递归遍历 batchexecute 信封里所有字符串，返回 want 命中的那些（去重保序）。
@@ -905,7 +921,7 @@ func reportedMediaTool(reported string) int {
 // 请求的本来就是媒体模型时由生成路径自己取，这里不管。取不到只记 MediaErr，
 // 文本照常返回。
 func fetchUnrequestedMedia(mc ModelConfig, res *StreamResult, cookie, sapisid, xsrf, proxyURL string, authuser int) {
-	if mc.Tool != 0 || res == nil || cookie == "" || xsrf == "" {
+	if mc.Tool != 0 || res == nil || cookie == "" {
 		return
 	}
 	tool := reportedMediaTool(res.UpstreamModel)

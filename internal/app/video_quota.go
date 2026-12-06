@@ -229,6 +229,11 @@ type convSummary struct {
 
 // listConversations calls MaZiqc (the sidebar list): [[cid, title, null×3, [sec,ns], …], …].
 func listConversations(cookie, sapisid, xsrf, proxyURL string, n, authuser int) ([]convSummary, error) {
+	if cookie != "" {
+		if err := requireLegacyXSRF(xsrf, "读取会话列表"); err != nil {
+			return nil, err
+		}
+	}
 	freq, _ := json.Marshal([]any{[]any{[]any{"MaZiqc", fmt.Sprintf(`[%d,null,[0,null,1]]`, n), nil, "generic"}}})
 	form := url.Values{"f.req": {string(freq)}, "at": {xsrf}}
 	ep := fmt.Sprintf("%s/_/BardChatUi/data/batchexecute?rpcids=MaZiqc&bl=%s&hl=en&_reqid=%d&rt=c", geminiBase(authuser),

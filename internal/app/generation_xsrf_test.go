@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 type generationPageTransport func(*http.Request) (*http.Response, error)
@@ -49,22 +50,22 @@ func generationPage(status int, location, body string) generationPageTransport {
 	}
 }
 
-func TestCookieCheckMissingXSRFDoesNotDisableWebChannelAccount(t *testing.T) {
+func TestCookieCheckUnknownLoginDoesNotChangeHealth(t *testing.T) {
 	withGenerationPage(t, true, generationPage(200, "", `<html>processSession page without legacy token</html>`))
 	id, err := accountAdd("webchannel", "SAPISID=generation-check; OSID=test", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = accountDelete(id) })
-	// A previous real failure must not be cleared by an inconclusive page check either.
+	// An unrecognized page must neither add failures nor clear previous failures.
 	markAccountResult(id, false, "previous failure")
 	for i := 0; i < maxCookieAuthFailures+1; i++ {
 		got := checkAccountCookie(*accountByID(id))
 		if got.OK {
-			t.Fatal("missing legacy token does not establish WebChannel login validity")
+			t.Fatal("an unrecognized page does not establish login validity")
 		}
-		if !strings.Contains(got.Detail, "processSession") {
-			t.Fatalf("check must explain the protocol-specific uncertainty: %q", got.Detail)
+		if !strings.Contains(got.Detail, "Lz8rbb") {
+			t.Fatalf("check must explain the missing login flag: %q", got.Detail)
 		}
 	}
 	a := accountByID(id)
@@ -96,20 +97,30 @@ func TestGenerationXSRFProtocolAndFetchErrors(t *testing.T) {
 		networkError                 error
 		wantToken                    string
 		wantError, noRequest         bool
+		wantCookieFailure            bool
+		wantErr                      error
 	}{
-		{name: "legacy requires token", cookie: validCookie, status: 200, wantError: true},
-		{name: "WebChannel allows missing token", cookie: validCookie, webChannel: true, status: 200},
-		{name: "legacy retains token", cookie: validCookie, status: 200, body: `{"SNlM0e":"` + token + `"}`, wantToken: token},
-		{name: "WebChannel retains available token", cookie: validCookie, webChannel: true, status: 200, body: `{"SNlM0e":"` + token + `"}`, wantToken: token},
-		{name: "WebChannel rejects 401", cookie: validCookie, webChannel: true, status: 401, wantError: true},
-		{name: "WebChannel rejects 403", cookie: validCookie, webChannel: true, status: 403, wantError: true},
-		{name: "WebChannel rejects login redirect", cookie: validCookie, webChannel: true, status: 302, location: "https://accounts.google.com/ServiceLogin", wantError: true},
+		{name: "legacy requires token", cookie: validCookie, status: 200, body: `{"Lz8rbb":true}`, wantError: true, wantErr: errMissingXSRFToken},
+		{name: "WebChannel allows missing token when signed in", cookie: validCookie, webChannel: true, status: 200, body: `{"Lz8rbb":true}`},
+		{name: "legacy retains token", cookie: validCookie, status: 200, body: `{"Lz8rbb":true,"SNlM0e":"` + token + `"}`, wantToken: token},
+		{name: "WebChannel retains available token", cookie: validCookie, webChannel: true, status: 200, body: `{"Lz8rbb":true,"SNlM0e":"` + token + `"}`, wantToken: token},
+		{name: "legacy rejects signed out page", cookie: validCookie, status: 200, body: `{"Lz8rbb":false}`, wantError: true, wantCookieFailure: true, wantErr: errAccountSignedOut},
+		{name: "WebChannel rejects signed out page", cookie: validCookie, webChannel: true, status: 200, body: `{"Lz8rbb":false}`, wantError: true, wantCookieFailure: true, wantErr: errAccountSignedOut},
+		{name: "token does not override sign out", cookie: validCookie, webChannel: true, status: 200, body: `{"Lz8rbb":false,"SNlM0e":"` + token + `"}`, wantError: true, wantCookieFailure: true, wantErr: errAccountSignedOut},
+		{name: "missing login flag", cookie: validCookie, webChannel: true, status: 200, wantError: true},
+		{name: "token does not establish login", cookie: validCookie, webChannel: true, status: 200, body: `{"SNlM0e":"` + token + `"}`, wantError: true},
+		{name: "string login flag", cookie: validCookie, webChannel: true, status: 200, body: `{"Lz8rbb":"true"}`, wantError: true},
+		{name: "invalid boolean suffix", cookie: validCookie, webChannel: true, status: 200, body: `{"Lz8rbb":falsehood}`, wantError: true},
+		{name: "formatted bootstrap", cookie: validCookie, webChannel: true, status: 200, body: "<script>window.WIZ_global_data = {\"Lz8rbb\" : true\n};</script>"},
+		{name: "WebChannel rejects 401", cookie: validCookie, webChannel: true, status: 401, wantError: true, wantCookieFailure: true},
+		{name: "WebChannel rejects 403", cookie: validCookie, webChannel: true, status: 403, wantError: true, wantCookieFailure: true},
+		{name: "WebChannel rejects login redirect", cookie: validCookie, webChannel: true, status: 302, location: "https://accounts.google.com/ServiceLogin", wantError: true, wantCookieFailure: true},
 		{name: "WebChannel preserves rate limit", cookie: validCookie, webChannel: true, status: 429, wantError: true},
 		{name: "WebChannel preserves server failure", cookie: validCookie, webChannel: true, status: 500, wantError: true},
 		{name: "WebChannel preserves network failure", cookie: validCookie, webChannel: true, networkError: io.EOF, wantError: true},
-		{name: "WebChannel requires SAPISID", cookie: "SID=only", webChannel: true, wantError: true, noRequest: true},
-		{name: "WebChannel rejects empty account", webChannel: true, wantError: true, noRequest: true},
-		{name: "legacy rejects empty account", wantError: true, noRequest: true},
+		{name: "WebChannel requires SAPISID", cookie: "SID=only", webChannel: true, wantError: true, noRequest: true, wantCookieFailure: true},
+		{name: "WebChannel rejects empty account", webChannel: true, wantError: true, noRequest: true, wantCookieFailure: true},
+		{name: "legacy rejects empty account", wantError: true, noRequest: true, wantCookieFailure: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -133,6 +144,12 @@ func TestGenerationXSRFProtocolAndFetchErrors(t *testing.T) {
 			if tc.networkError != nil && !errors.Is(err, tc.networkError) {
 				t.Fatalf("network error was lost: %v", err)
 			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("error=%v; want %v", err, tc.wantErr)
+			}
+			if got := xsrfErrBlamesCookie(err); got != tc.wantCookieFailure {
+				t.Fatalf("cookie failure=%v; want %v (error=%v)", got, tc.wantCookieFailure, err)
+			}
 			if tc.noRequest && calls != 0 || !tc.noRequest && calls != 1 {
 				t.Fatalf("unexpected page fetch count: %d", calls)
 			}
@@ -140,20 +157,88 @@ func TestGenerationXSRFProtocolAndFetchErrors(t *testing.T) {
 	}
 }
 
-func TestCookieCheckLegacyMissingXSRFStillDisables(t *testing.T) {
-	withGenerationPage(t, false, generationPage(200, "", "no token"))
-	id, err := accountAdd("legacy", "SAPISID=generation-legacy-check; OSID=test", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = accountDelete(id) })
-	for i := 0; i < maxCookieAuthFailures; i++ {
-		if got := checkAccountCookie(*accountByID(id)); got.OK {
-			t.Fatal("legacy token check unexpectedly passed")
+func TestCookieCheckSignedOutDisablesAccount(t *testing.T) {
+	for _, webChannel := range []bool{false, true} {
+		for _, token := range []string{"", ",\"SNlM0e\":\"stale-token:1234567890\""} {
+			t.Run(fmt.Sprintf("webChannel=%v/token=%v", webChannel, token != ""), func(t *testing.T) {
+				withGenerationPage(t, webChannel, generationPage(200, "", `{"Lz8rbb":false`+token+`}`))
+				cookie := fmt.Sprintf("SAPISID=signed-out-%v-%v; OSID=test", webChannel, token != "")
+				id, err := accountAdd("signed-out", cookie, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = accountDelete(id) })
+				// Manual checks must invalidate a previous successful cached page.
+				xsrfMu.Lock()
+				xsrfCache[xsrfKey(cookie, 0)] = xsrfEntry{signedIn: true, token: "cached-token", fetched: time.Now()}
+				xsrfMu.Unlock()
+				for i := 0; i < maxCookieAuthFailures; i++ {
+					got := checkAccountCookie(*accountByID(id))
+					if got.OK || !strings.Contains(got.Detail, "cookie 已失效") {
+						t.Fatalf("signed-out page was not reported as an auth failure: %+v", got)
+					}
+				}
+				if a := accountByID(id); a.Status != "disabled" || a.FailCount != maxCookieAuthFailures {
+					t.Fatalf("auth failures were not recorded: status=%s failures=%d", a.Status, a.FailCount)
+				}
+			})
 		}
 	}
-	if a := accountByID(id); a.Status != "disabled" || a.FailCount != maxCookieAuthFailures {
-		t.Fatalf("legacy auth failures were not recorded: status=%s failures=%d", a.Status, a.FailCount)
+}
+
+func TestCookieCheckSignedInWithoutLegacyToken(t *testing.T) {
+	for _, webChannel := range []bool{false, true} {
+		t.Run(fmt.Sprint(webChannel), func(t *testing.T) {
+			withGenerationPage(t, webChannel, generationPage(200, "", `{"Lz8rbb":true}`))
+			id, err := accountAdd("signed-in", fmt.Sprintf("SAPISID=signed-in-%v; OSID=test", webChannel), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = accountDelete(id) })
+			markAccountResult(id, false, "previous failure")
+			got := checkAccountCookie(*accountByID(id))
+			if !got.OK || !strings.Contains(got.Detail, "依赖 at 的功能不可用") {
+				t.Fatalf("login and legacy capability must be reported separately: %+v", got)
+			}
+			if a := accountByID(id); a.FailCount != 0 || a.LastOkAt == 0 || a.LastError != "" {
+				t.Fatalf("confirmed page login did not update health: %+v", a)
+			}
+		})
+	}
+}
+
+func TestSignedInPageCacheWithoutLegacyToken(t *testing.T) {
+	calls := 0
+	proxy := withGenerationPage(t, true, func(r *http.Request) (*http.Response, error) {
+		calls++
+		return generationPage(200, "", `{"Lz8rbb":true,"qKIAYe":"test-push-id","Ylro7b":"test-pctx"}`)(r)
+	})
+	const cookie = "SAPISID=cache-no-legacy; OSID=test"
+	invalidateXSRF(cookie)
+	t.Cleanup(func() { invalidateXSRF(cookie) })
+	for i := 0; i < 2; i++ {
+		if token, err := getGenerationXSRF(cookie, 2, proxy, true); err != nil || token != "" {
+			t.Fatalf("WebChannel rejected a signed-in cached page: token=%q error=%v", token, err)
+		}
+	}
+	if _, err := getXSRF(cookie, 2, proxy); !errors.Is(err, errMissingXSRFToken) {
+		t.Fatalf("legacy token lookup must reject an empty cached token: %v", err)
+	}
+	if _, err := getGenerationXSRF(cookie, 2, proxy, false); !errors.Is(err, errMissingXSRFToken) {
+		t.Fatalf("legacy generation must reject an empty cached token: %v", err)
+	}
+	pushID, pctx, err := getUploadTokens(cookie, 2, proxy)
+	if err != nil || pushID != "test-push-id" || pctx != "test-pctx" {
+		t.Fatalf("upload parameters lost: pushID=%q pctx=%q error=%v", pushID, pctx, err)
+	}
+	if calls != 1 {
+		t.Fatalf("page cache was not shared: requests=%d", calls)
+	}
+	// A new page that explicitly signs out must replace the old conclusion.
+	invalidateXSRF(cookie)
+	withGenerationPage(t, true, generationPage(200, "", `{"Lz8rbb":false}`))
+	if _, err := getGenerationXSRF(cookie, 2, proxy, true); !errors.Is(err, errAccountSignedOut) {
+		t.Fatalf("sign-out was hidden by a stale cached page: %v", err)
 	}
 }
 

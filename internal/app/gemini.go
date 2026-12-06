@@ -272,6 +272,29 @@ func temporaryChatEligible() bool {
 	return rtCfg().TemporaryChat && !rtCfg().MultiTurn
 }
 
+// generationLegacyFeature 判断生成后的必要操作是否依赖旧令牌，避免生成后才发现无法完成。
+func generationLegacyFeature(mc ModelConfig) string {
+	switch mc.Tool {
+	case toolMusic:
+		return "取回音乐产物"
+	case toolVideo:
+		return "取回视频产物"
+	}
+	if !rtCfg().AutoDeleteConversation && !temporaryChatEligible() {
+		return ""
+	}
+	// 按实际补槽规则判断临时对话能否生效；49=40 时必须能调用删除 RPC 兜底。
+	inner := make([]interface{}, innerSlots)
+	applyNoHangSlots(inner, mc.Mode, true)
+	if mc.Tool > 0 {
+		inner[49] = mc.Tool
+	}
+	if temporaryChatEligible() && inner[49] != 40 {
+		return ""
+	}
+	return "自动删除会话"
+}
+
 // availableModels 返回当前配置下值得暴露的模型。
 //
 // 没配 cookie 时排除要登录的模型：匿名请求它们会被静默降级成 3.5 Flash-Lite，
@@ -448,7 +471,7 @@ func (d *deltaTracker) Push(fullText string) string {
 }
 
 // pinnedAccountError 表示 PinAccountID 指定的号用不了：Err 为 nil 是号被删 / 停用，
-// 否则是登录态失效（Err 是取 XSRF 的错）。调用方靠它判断「换下一个号」，不比文案。
+// 否则是登录态或所需令牌检查失败。调用方靠它判断「换下一个号」，不比文案。
 type pinnedAccountError struct {
 	ID  int64
 	Err error
@@ -458,7 +481,7 @@ func (e *pinnedAccountError) Error() string {
 	if e.Err == nil {
 		return fmt.Sprintf("account #%d is not available (deleted or disabled)", e.ID)
 	}
-	return fmt.Sprintf("pinned account #%d is not signed in: %v", e.ID, e.Err)
+	return fmt.Sprintf("pinned account #%d failed preflight: %v", e.ID, e.Err)
 }
 
 func (e *pinnedAccountError) Unwrap() error { return e.Err }
@@ -587,8 +610,16 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	// （原来那个「静态代理」字段已并进池子，见 seedProxiesFromConfig）。
 	proxyURL := picked.URL
 	pickedOK := picked.ID > 0 // 是否真用了代理池里的代理
+	legacyFeature := generationLegacyFeature(mc)
+	getToken := func(a *CookieAccount) (string, error) {
+		token, err := getGenerationXSRF(a.Cookie, a.AuthUser, proxyURL, useWC)
+		if err == nil && legacyFeature != "" {
+			err = requireLegacyXSRF(token, legacyFeature)
+		}
+		return token, err
+	}
 
-	// 取 XSRF token。一个 cookie 失效不该让整个请求失败：当前号取不到就换下一个，
+	// 校验登录态并取生成所需的 token。一个 cookie 失效不该让整个请求失败：当前号不可用就换下一个，
 	// 最多试 maxCookieTries 个。不这么做的话，池子里 2 个号坏 1 个就会让大约一半
 	// 请求挂掉，而每次失败看起来都像上游的问题，用户只会觉得"成功率莫名很低"。
 	//
@@ -603,7 +634,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		tried[acct.ID] = true
 		// 归属先记上：这一轮失败了也留痕，面板上看得出是哪个号在坏
 		cookieID, cookieLabel = acct.ID, accountDisplayName(acct)
-		tok, err := getGenerationXSRF(acct.Cookie, acct.AuthUser, proxyURL, useWC)
+		tok, err := getToken(acct)
 		if err == nil {
 			cookieStr, sapisid, xsrfToken = acct.Cookie, extractSAPISID(acct.Cookie), tok
 			authUser = acct.AuthUser
@@ -618,8 +649,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			}
 			break
 		}
-		// A missing legacy token is tolerated for processSession. For other
-		// preflight failures, try rotating once before switching accounts.
+		// processSession 本身允许已登录页面缺少旧令牌，但本次所需的旧接口能力仍须检查。
+		// 检查失败时保留原有轮转、重取、换号流程。
 		//
 		// 轮转会换发 __Secure-1PSIDTS（约 30 分钟过期的那张票）并合并 *SIDCC。
 		// 只是票过期、持久身份还在的号，这一步能救回来；救不回来再换号。
@@ -628,7 +659,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			rotatedOnce[acct.ID] = true
 			if _, _, rerr := rotateAccount(*acct); rerr == nil {
 				if fresh := accountByID(acct.ID); fresh != nil {
-					if tok2, err2 := getGenerationXSRF(fresh.Cookie, fresh.AuthUser, proxyURL, useWC); err2 == nil {
+					tok2, err2 := getToken(fresh)
+					if err2 == nil {
 						logf("[cookie] 账号 #%d 轮转后恢复可用", acct.ID)
 						acct = fresh
 						cookieStr, sapisid, xsrfToken = fresh.Cookie, extractSAPISID(fresh.Cookie), tok2
@@ -638,6 +670,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 						}
 						break
 					}
+					err = err2
 				}
 			}
 		}
@@ -1062,9 +1095,13 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		// 这正是临时对话比 create-then-delete 省的那一次出站请求。
 		//
 		// 开了临时对话却被 49=40 废掉时也删：用户要的是「不留会话」，没开 auto_delete 也照删。
-		if (rtCfg().AutoDeleteConversation || temporaryChatEligible()) && !tempChatHolds && cookieStr != "" && xsrfToken != "" {
+		if (rtCfg().AutoDeleteConversation || temporaryChatEligible()) && !tempChatHolds && cookieStr != "" {
 			if cid := extractConversationID(string(raw)); cid != "" {
-				go deleteConversation(cid, cookieStr, sapisid, xsrfToken, proxyURL, authUser)
+				go func() {
+					if err := deleteConversation(cid, cookieStr, sapisid, xsrfToken, proxyURL, authUser); err != nil {
+						logf("[autodel] 删会话 %s 失败: %v", cid, err)
+					}
+				}()
 			}
 		}
 		return result, nil
@@ -1619,7 +1656,11 @@ func probeGemini(prompt, proxyURL string) ProbeResult {
 	// probe 是旁路探测，不回写 cookie 健康度：它的失败原因跟 cookie 无关。
 	// 但 at 必须带——否则挂了 cookie 之后连通性探测会一直报 400，假报故障。
 	cookieStr, sapisid := loadCookie()
-	if tok, e := getXSRF(cookieStr, 0, proxyURL); e == nil && tok != "" {
+	if tok, e := getXSRF(cookieStr, 0, proxyURL); e != nil {
+		res.Status = "upstream_error"
+		res.Diagnostic = "登录态或旧接口令牌检查失败：" + explainCookieFailure(e)
+		return res
+	} else if tok != "" {
 		form.Set("at", tok)
 		body = form.Encode()
 	}

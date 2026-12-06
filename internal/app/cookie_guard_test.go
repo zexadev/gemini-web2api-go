@@ -103,7 +103,10 @@ func TestXSRFErrBlamesCookie(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{"无 SNlM0e", fmt.Errorf("no SNlM0e in page (cookie expired or not signed in)"), true},
+		{"无 SNlM0e", errMissingXSRFToken, false},
+		{"明确未登录", errAccountSignedOut, true},
+		{"包一层的未登录", fmt.Errorf("wrap: %w", errAccountSignedOut), true},
+		{"登录字段解析失败", errors.New("fetch /app: missing or invalid Lz8rbb login flag"), false},
 		{"401", newAppPageStatusError(401, ""), true},
 		{"403", newAppPageStatusError(403, ""), true},
 		{"302 跳登录", newAppPageStatusError(302, "https://accounts.google.com/ServiceLogin?continue=x"), true},

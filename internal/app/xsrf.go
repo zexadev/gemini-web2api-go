@@ -29,19 +29,25 @@ var (
 	xsrfCache = map[string]xsrfEntry{}
 )
 
-var errMissingXSRFToken = errors.New("no SNlM0e in page (cookie expired or not signed in)")
+var (
+	errMissingXSRFToken = errors.New("no SNlM0e in page (legacy XSRF token unavailable)")
+	errAccountSignedOut = errors.New("page reports signed out (Lz8rbb=false)")
+)
 
 type xsrfEntry struct {
-	token   string
-	pushID  string // 上传文件用的 Push-ID 头
-	pctx    string // 上传文件用的 X-Client-Pctx 头
-	fetched time.Time
+	signedIn bool // 页面里的 Lz8rbb 登录标志
+	token    string
+	pushID   string // 上传文件用的 Push-ID 头
+	pctx     string // 上传文件用的 X-Client-Pctx 头
+	fetched  time.Time
 }
 
 // 页面上的 token 没写明有效期，取个保守值定期重取。
 const xsrfTTL = 20 * time.Minute
 
 var snlm0eRe = regexp.MustCompile(`"SNlM0e":"([^"]{10,200})"`)
+
+var signedInRe = regexp.MustCompile(`"Lz8rbb"\s*:\s*(true|false)\s*[,}]`)
 
 // 上传要的两个页面参数，跟 XSRF token 同页取，省一次页面请求。
 var pushIDRe = regexp.MustCompile(`"qKIAYe":"([^"]{4,400})"`)
@@ -91,11 +97,16 @@ var (
 	errMissingAccountSAPISID = errors.New("processSession requires SAPISID in the account cookie")
 )
 
-// getGenerationXSRF keeps an available legacy token for uploads/media/history,
-// but its absence must not block processSession: that transport authenticates
-// with Cookie + SAPISIDHASH, not the legacy at form field. The actual request
-// and strict_model still validate the credentials/model. Other fetch errors
-// (redirects, 401/403, network failures) retain the existing recovery path.
+// requireLegacyXSRF 检查某项旧接口能力所需的令牌；缺令牌不等于账号未登录。
+func requireLegacyXSRF(token, feature string) error {
+	if token == "" {
+		return fmt.Errorf("%s不可用: %w", feature, errMissingXSRFToken)
+	}
+	return nil
+}
+
+// getGenerationXSRF 校验账号的页面登录态。旧传输额外要求 SNlM0e；processSession
+// 使用 Cookie 和 SAPISIDHASH，可以不带旧 at 参数。
 func getGenerationXSRF(cookie string, authuser int, proxyURL string, webChannel bool) (string, error) {
 	if strings.TrimSpace(cookie) == "" {
 		return "", errEmptyAccountCookie
@@ -103,11 +114,14 @@ func getGenerationXSRF(cookie string, authuser int, proxyURL string, webChannel 
 	if webChannel && extractSAPISID(cookie) == "" {
 		return "", errMissingAccountSAPISID
 	}
-	token, err := getXSRF(cookie, authuser, proxyURL)
-	if webChannel && errors.Is(err, errMissingXSRFToken) {
-		return "", nil
+	e, err := getPageTokens(cookie, authuser, proxyURL)
+	if err != nil {
+		return "", err
 	}
-	return token, err
+	if !webChannel && e.token == "" {
+		return "", errMissingXSRFToken
+	}
+	return e.token, nil
 }
 
 // getXSRF 取该 cookie（第 authuser 个号）对应的 XSRF token；命中缓存且没过期就直接返回。
@@ -116,43 +130,47 @@ func getXSRF(cookie string, authuser int, proxyURL string) (string, error) {
 	if cookie == "" {
 		return "", nil
 	}
+	e, err := getPageTokens(cookie, authuser, proxyURL)
+	if err != nil {
+		return "", err
+	}
+	if e.token == "" {
+		return "", errMissingXSRFToken
+	}
+	return e.token, nil
+}
+
+// getPageTokens 一起缓存登录态和可选令牌。已登录但没有 SNlM0e 的页面也能缓存，
+// getXSRF 则仍须检查旧令牌是否存在。
+func getPageTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, error) {
 	key := xsrfKey(cookie, authuser)
 
 	xsrfMu.Lock()
 	if e, ok := xsrfCache[key]; ok && time.Since(e.fetched) < xsrfTTL {
 		xsrfMu.Unlock()
-		return e.token, nil
+		if cookie != "" && !e.signedIn {
+			return xsrfEntry{}, errAccountSignedOut
+		}
+		return e, nil
 	}
 	xsrfMu.Unlock()
 
 	e, err := fetchAppTokens(cookie, authuser, proxyURL)
 	if err != nil {
-		return "", err
+		return xsrfEntry{}, err
 	}
 	xsrfMu.Lock()
 	xsrfCache[key] = e
 	xsrfMu.Unlock()
-	return e.token, nil
+	return e, nil
 }
 
 // getUploadTokens 取上传要用的 Push-ID / X-Client-Pctx，跟 XSRF token 同一份缓存。
 func getUploadTokens(cookie string, authuser int, proxyURL string) (pushID, pctx string, err error) {
-	key := xsrfKey(cookie, authuser)
-
-	xsrfMu.Lock()
-	if e, ok := xsrfCache[key]; ok && time.Since(e.fetched) < xsrfTTL {
-		xsrfMu.Unlock()
-		return e.pushID, e.pctx, nil
-	}
-	xsrfMu.Unlock()
-
-	e, err := fetchAppTokens(cookie, authuser, proxyURL)
+	e, err := getPageTokens(cookie, authuser, proxyURL)
 	if err != nil {
 		return "", "", err
 	}
-	xsrfMu.Lock()
-	xsrfCache[key] = e
-	xsrfMu.Unlock()
 	return e.pushID, e.pctx, nil
 }
 
@@ -229,26 +247,31 @@ func fetchAppPage(cookie string, authuser int, proxyURL string) ([]byte, error) 
 	return body, nil
 }
 
-// fetchAppTokens retains the legacy generation requirement for SNlM0e.
+// fetchAppTokens 根据页面登录标志校验登录态，不依赖旧令牌。
 func fetchAppTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, error) {
 	e, err := fetchPageTokens(cookie, authuser, proxyURL)
 	if err != nil {
 		return xsrfEntry{}, err
 	}
-	if e.token == "" && cookie != "" {
-		return xsrfEntry{}, errMissingXSRFToken
+	if cookie != "" && !e.signedIn {
+		return xsrfEntry{}, errAccountSignedOut
 	}
 	return e, nil
 }
 
-// fetchPageTokens reads independent generation and upload parameters.
-// Current signed-in pages can supply upload parameters without legacy SNlM0e.
+// fetchPageTokens 分别读取 Lz8rbb、旧令牌和上传参数。
+// 登录字段缺失或格式不合法时返回解析错误，不能据此判定未登录。
 func fetchPageTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, error) {
 	body, err := fetchAppPage(cookie, authuser, proxyURL)
 	if err != nil {
 		return xsrfEntry{}, err
 	}
 	e := xsrfEntry{fetched: time.Now()}
+	if m := signedInRe.FindSubmatch(body); m != nil {
+		e.signedIn = string(m[1]) == "true"
+	} else if cookie != "" {
+		return xsrfEntry{}, errors.New("fetch /app: missing or invalid Lz8rbb login flag")
+	}
 	if m := snlm0eRe.FindSubmatch(body); m != nil {
 		e.token = string(m[1])
 	}
