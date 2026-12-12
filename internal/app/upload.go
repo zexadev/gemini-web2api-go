@@ -7,9 +7,58 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	fhttp "github.com/bogdanfinn/fhttp"
 )
+
+// maxConcurrentUploads 限制单次请求的并发附件上传数：既把多附件串行 RTT 压成一轮，
+// 又避免一次塞过多连接触发上游限流。
+const maxConcurrentUploads = 4
+
+// uploadBytesFn 便于测试替换。
+var uploadBytesFn = uploadBytes
+
+// uploadPendingBatch 并发上传多个附件，受 maxConcurrentUploads 限流并严格保持输入顺序。
+// 任一附件失败时返回按原始顺序的第一个错误。
+func uploadPendingBatch(cookie string, authuser int, proxyURL string, items []pendingUpload) ([]fileRef, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if len(items) == 1 {
+		u := items[0]
+		ref, err := uploadBytesFn(cookie, authuser, proxyURL, u.Data, u.Name, u.Mime)
+		if err != nil {
+			return nil, fmt.Errorf("上传附件 %s 失败: %w", u.Name, err)
+		}
+		return []fileRef{{Ref: ref, Name: u.Name, Kind: u.Kind, Mime: u.Mime}}, nil
+	}
+	results := make([]fileRef, len(items))
+	errs := make([]error, len(items))
+	sem := make(chan struct{}, maxConcurrentUploads)
+	var wg sync.WaitGroup
+	for i, u := range items {
+		wg.Add(1)
+		go func(idx int, item pendingUpload) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ref, err := uploadBytesFn(cookie, authuser, proxyURL, item.Data, item.Name, item.Mime)
+			if err != nil {
+				errs[idx] = fmt.Errorf("上传附件 %s 失败: %w", item.Name, err)
+				return
+			}
+			results[idx] = fileRef{Ref: ref, Name: item.Name, Kind: item.Kind, Mime: item.Mime}
+		}(i, u)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return results, nil
+}
 
 // 两步 resumable，对齐浏览器抓包。也存在单次 multipart 打 content-push.googleapis.com
 // 那条路（同样能传成功），选两步只为跟浏览器一致。

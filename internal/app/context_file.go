@@ -84,7 +84,7 @@ func prepareContextFile(prompt, latest string, budget int, cookie string, authus
 	if cookie == "" {
 		return prompt, nil, false, nil // 匿名：引用会被回 1100，转了也没用
 	}
-	ref, err := uploadBytes(cookie, authuser, proxyURL, []byte(prompt), contextFileName)
+	ref, err := uploadBytesFn(cookie, authuser, proxyURL, []byte(prompt), contextFileName)
 	if err != nil {
 		return prompt, nil, false, fmt.Errorf("超长对话转附件失败: %w", err)
 	}
