@@ -108,13 +108,15 @@ func parseQuotaBuckets(body string, now time.Time) (int, []quotaBucket) {
 }
 
 func quotaFor(a CookieAccount, now time.Time) accountQuotaView {
-	v := accountQuotaView{ID: a.ID, Label: a.Label, Buckets: []quotaBucket{}}
+	v := accountQuotaView{ID: a.ID, Label: accountDisplayName(&a), Buckets: []quotaBucket{}}
+	var xsrfErr error
 	err := viaSlot(a, func(proxyURL string) error {
 		xsrf, err := getXSRF(a.Cookie, a.AuthUser, proxyURL)
 		if err != nil || xsrf == "" {
 			if err == nil {
 				err = fmt.Errorf("no XSRF token")
 			}
+			xsrfErr = err
 			return err
 		}
 		body, err := fetchUsageFn(a.Cookie, extractSAPISID(a.Cookie), xsrf, proxyURL, a.AuthUser)
@@ -139,6 +141,11 @@ func quotaFor(a CookieAccount, now time.Time) accountQuotaView {
 	})
 	if err != nil {
 		v.Error = err.Error()
+		// 跟 /admin/api/video-quota 同一个判据：抓 /app 失败且确实是登录态的问题才说 not signed in，
+		// 断网、出口被拦、代理池没有可用出口照原样报，免得让人去换一个其实没问题的号。
+		if xsrfErrBlamesCookie(xsrfErr) && !loginRedirectWhileAlive(a.ID, xsrfErr) {
+			v.Error = "not signed in: " + v.Error
+		}
 	}
 	return v
 }
