@@ -124,3 +124,22 @@ func TestGIFModel(t *testing.T) {
 		t.Fatalf("gifPrompt = %q", p)
 	}
 }
+
+// 临时对话生效时 gemini-image 被转成动图，取不回（会话历史是空壳），要立刻报错；
+// 没发临时对话、或出的是静态图，都照常去取。
+func TestGIFBlockedByTempChat(t *testing.T) {
+	raw, err := os.ReadFile("testdata/gif_ack_raw.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gifBlockedByTempChat(toolImage, true, string(raw)) != errGIFTempChat {
+		t.Fatal("GIF job under a temporary chat must fail fast")
+	}
+	if gifBlockedByTempChat(toolImage, false, string(raw)) != nil {
+		t.Fatal("without a temporary chat the GIF can be fetched")
+	}
+	still := "[[\"wrb.fr\",null,\"[\\\"http://googleusercontent.com/image_generation_content/0\\\"]\"]]"
+	if gifBlockedByTempChat(toolImage, true, still) != nil {
+		t.Fatal("a still image under a temporary chat is fetched from the response as before")
+	}
+}

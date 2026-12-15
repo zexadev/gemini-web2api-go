@@ -1180,9 +1180,14 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 				cid = extractConversationID(string(raw))
 			}
 			result.ConvCID, result.ConvRID = cid, rid
-			arts, rcid, aerr := fetchMediaArtifacts(
-				mc.Tool, string(raw), cid, rid,
-				cookieStr, sapisid, xsrfToken, proxyURL, mime, authUser)
+			var arts []MediaArtifact
+			var rcid string
+			aerr := gifBlockedByTempChat(mc.Tool, tempChatHolds, string(raw))
+			if aerr == nil {
+				arts, rcid, aerr = fetchMediaArtifacts(
+					mc.Tool, string(raw), cid, rid,
+					cookieStr, sapisid, xsrfToken, proxyURL, mime, authUser)
+			}
 			result.ConvRCID = rcid
 			if aerr != nil {
 				logf("[media] 取回产物失败: %v", aerr)
@@ -1670,6 +1675,20 @@ func videoAccepted(tool int, raw string) bool {
 // 由 fetchMediaArtifacts 去轮询成品。
 func gifAccepted(tool int, raw string) bool {
 	return tool == toolImage && gifJobQueued(raw) && extractConversationID(raw) != ""
+}
+
+var errGIFTempChat = errors.New("Gemini turned this image request into an animated GIF, which can't be fetched " +
+	"while temporary_chat is on (a temporary conversation's history comes back empty). " +
+	"Use the gemini-gif model, or turn off temporary_chat")
+
+// gifBlockedByTempChat：gemini-image 的提示词里要了 GIF，上游转成异步动图，而这次发了临时对话（inner[45]=1
+// 且没被 49=40 废掉）。动图成品只在 hNvQHb 里，临时对话的会话历史是空壳，轮询注定落空：2026-12-15 付费号实测
+// 等满 180 秒没取到（视频同理，#102）。直接报错，不让客户端空等 3 分钟。gemini-gif 本身不发临时对话，走不到这里。
+func gifBlockedByTempChat(tool int, tempChatHolds bool, raw string) error {
+	if tool == toolImage && tempChatHolds && gifJobQueued(raw) {
+		return errGIFTempChat
+	}
+	return nil
 }
 
 // hasContentFrame 判断响应里到底有没有内容帧。
