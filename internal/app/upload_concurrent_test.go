@@ -237,3 +237,48 @@ func TestXSRFFlightFailureCountedOnce(t *testing.T) {
 		t.Fatalf("fail_count=%d status=%s, want 1 / enabled", a.FailCount, a.Status)
 	}
 }
+
+// 去抓的那个请求中途 panic：等待者要拿到错误，不能拿到空 token 当成功、还写进缓存。
+func TestXSRFFlightLeaderPanic(t *testing.T) {
+	old := fetchAppTokensFn
+	t.Cleanup(func() { fetchAppTokensFn = old })
+	const ck = "SAPISID=sf-panic-test; SID=1"
+	invalidateXSRF(ck)
+	t.Cleanup(func() { invalidateXSRF(ck) })
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	fetchAppTokensFn = func(string, int, string) (xsrfEntry, error) {
+		started <- struct{}{}
+		<-release
+		panic("boom")
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer func() { _ = recover() }()
+		_, _ = getXSRF(ck, 0, "")
+	}()
+	<-started
+	var waiterTok string
+	var waiterErr error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		waiterTok, waiterErr = getXSRF(ck, 0, "")
+	}()
+	time.Sleep(15 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if waiterErr == nil {
+		t.Fatalf("waiter got (%q, nil) after the leader panicked", waiterTok)
+	}
+	xsrfMu.Lock()
+	_, cached := xsrfCache[xsrfKey(ck, 0)]
+	xsrfMu.Unlock()
+	if cached {
+		t.Fatal("an empty entry was cached after the leader panicked")
+	}
+}

@@ -145,9 +145,14 @@ func doXSRFFlight(flightKey string, fn func() (xsrfEntry, error)) (xsrfEntry, er
 		close(f.done)
 	}()
 
+	// fn 中途 panic 时 defer 照样 close(done)，等待者会读到这个默认错误，
+	// 不会拿到空 token 当成功。
+	f.err = errXSRFFlightAborted
 	f.e, f.err = fn()
 	return f.e, f.err
 }
+
+var errXSRFFlightAborted = errors.New("XSRF page fetch aborted")
 
 // getXSRF 取该 cookie（第 authuser 个号）对应的 XSRF token；命中缓存且没过期就直接返回。
 // cookie 为空（匿名）时返回空串——匿名请求不需要这个字段。
