@@ -57,3 +57,32 @@ func TestAccountTierCachesAndRetries(t *testing.T) {
 		t.Fatal("缺 cookie 或 XSRF 应返回 0")
 	}
 }
+
+// #146：Workspace 号查 jSf9Qc 回 BardErrorInfo 1007。认成 tierWorkspace、按正常档位缓存，
+// 不算付费号。
+func TestTierWorkspace1007(t *testing.T) {
+	body := ")]}'\n\n200\n" +
+		`[["wrb.fr","jSf9Qc",null,null,null,[7,null,[["type.googleapis.com/assistant.boq.bard.application.BardErrorInfo",[1007,null,"You don't have permission for this action. (1007)"]]]],"generic"]]` + "\n"
+	if got, err := parseTierPayload(body); err != nil || got != tierWorkspace {
+		t.Fatalf("got %d, %v", got, err)
+	}
+
+	old := fetchTierFn
+	defer func() { fetchTierFn = old }()
+	tierMu.Lock()
+	tierCache = map[string]tierEntry{}
+	tierMu.Unlock()
+	calls := 0
+	fetchTierFn = func(_, _, _, _ string, _ int) (int, error) { calls++; return tierWorkspace, nil }
+	for i := 0; i < 3; i++ {
+		if got := accountTier("SAPISID=w", "w", "x", "", 0); got != tierWorkspace {
+			t.Fatalf("tier = %d", got)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("Workspace 档位应按正常结果缓存，查了 %d 次", calls)
+	}
+	if paidAccount("SAPISID=w", "w", "x", "", 0) {
+		t.Fatal("Workspace 号不应判付费")
+	}
+}

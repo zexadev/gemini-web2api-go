@@ -17,6 +17,11 @@ import (
 // 用途：付费号缺 botguard 时部分 mode 会挂起，要补 inner[49]=40；免费号不需要，补了反而让
 // 临时对话失效（见 applyNoHangSlots）。
 
+// tierWorkspace 是 Google Workspace 号的档位标记（#146）：jSf9Qc 对它回 BardErrorInfo 1007
+// 「You don't have permission for this action」（个人版 /usage 页对 Workspace 号不开放），
+// 拿不到数字档位。它不是「查失败」：结果稳定，按正常档位缓存；也不算付费号（paidAccount 为假）。
+const tierWorkspace = -1
+
 const (
 	tierTTL      = 12 * time.Hour   // 档位基本不变
 	tierRetryTTL = 10 * time.Minute // 查失败时多久后再查，期间按「不知道」处理
@@ -35,7 +40,7 @@ var (
 	fetchTierFn = fetchAccountTier
 )
 
-// accountTier 返回账号档位，查不到返回 0。按 cookie+authuser 缓存，跟 XSRF 同一个 key。
+// accountTier 返回账号档位，查不到返回 0，Workspace 号返回 tierWorkspace。按 cookie+authuser 缓存，跟 XSRF 同一个 key。
 func accountTier(cookie, sapisid, xsrf, proxyURL string, authuser int) int {
 	if cookie == "" || xsrf == "" {
 		return 0
@@ -50,7 +55,7 @@ func accountTier(cookie, sapisid, xsrf, proxyURL string, authuser int) int {
 
 	t, err := fetchTierFn(cookie, sapisid, xsrf, proxyURL, authuser)
 	e := tierEntry{tier: t, fetched: time.Now(), ttl: tierTTL}
-	if err != nil || t <= 0 {
+	if err != nil || (t <= 0 && t != tierWorkspace) {
 		logf("[tier] 查账号档位失败，按未知处理: %v", err)
 		e = tierEntry{tier: 0, fetched: time.Now(), ttl: tierRetryTTL}
 	}
@@ -152,6 +157,9 @@ func exhaustedQuotaReset(body string) (time.Time, bool) {
 }
 
 func parseTierPayload(body string) (int, error) {
+	if hasBardError(body, 1007) {
+		return tierWorkspace, nil
+	}
 	for _, p := range wrbPayloads(body) {
 		if len(p) == 0 {
 			continue
