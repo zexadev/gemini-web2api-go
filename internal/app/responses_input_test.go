@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http/httptest"
 	"reflect"
@@ -226,5 +227,39 @@ func TestResponsesRequestNamespaceIsolation(t *testing.T) {
 		if scope == base {
 			t.Errorf("different %s must not share a request namespace", label)
 		}
+	}
+}
+
+// #129：工具返回的图（Codex 的 view_image 之类，output 是 [input_text, input_image] 数组）
+// 要跟用户消息里的图一样上传，文字照旧进 prompt；base64 不能被字符串化写进 prompt。
+func TestResponsesToolOutputImagesUploaded(t *testing.T) {
+	img := "data:image/png;base64," + base64.StdEncoding.EncodeToString(tinyPNG)
+	for _, tc := range []struct {
+		name, output, text string
+	}{
+		{"text and image", `[{"type":"input_text","text":"image loaded"},{"type":"input_image","image_url":"` + img + `"}]`, "image loaded"},
+		{"image only", `[{"type":"input_image","image_url":"` + img + `"}]`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			messages := responseInputFixture(t, `{"input":[
+				{"role":"user","content":"look at /a.png"},
+				{"type":"function_call","call_id":"c1","name":"view_image","arguments":"{\"path\":\"/a.png\"}"},
+				{"type":"function_call_output","call_id":"c1","output":`+tc.output+`}
+			]}`)
+			tool := messages[len(messages)-1]
+			if getStr(tool, "role") != "tool" || getStr(tool, "name") != "view_image" {
+				t.Fatalf("tool result lost: %#v", tool)
+			}
+			if got := contentToString(tool["content"]); got != tc.text {
+				t.Fatalf("tool text = %q, want %q", got, tc.text)
+			}
+			files, err := collectImages(messages, "")
+			if err != nil || len(files) != 1 || files[0].Kind != 1 {
+				t.Fatalf("tool image not collected: files=%d err=%v", len(files), err)
+			}
+			if prompt, _ := messagesToPrompt(messages, nil, nil); strings.Contains(prompt, "base64") {
+				t.Fatalf("image bytes leaked into prompt: %q", prompt)
+			}
+		})
 	}
 }

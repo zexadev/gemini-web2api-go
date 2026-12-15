@@ -98,13 +98,22 @@ func responsesToMessages(req map[string]interface{}) []map[string]interface{} {
 			if name == "" && id != "" {
 				name = callNames[id]
 			}
-			content := contentToString(item["output"])
-			if content == "" && item["output"] != nil {
-				if _, text := item["output"].(string); !text {
-					if encoded, err := json.Marshal(item["output"]); err == nil {
-						content = string(encoded)
+			// 工具返回的图（output 是 [input_text, input_image…] 数组）跟用户消息里的一样
+			// 保留原数组给 collectImages 上传，文字照旧由 contentToString 取。
+			// 没附件才走下面的字符串化：带图时 JSON 兜底会把 base64 整串写进 prompt。
+			var content interface{}
+			if parts := attachmentParts(item["output"]); parts != nil {
+				content = parts
+			} else {
+				text := contentToString(item["output"])
+				if text == "" && item["output"] != nil {
+					if _, isText := item["output"].(string); !isText {
+						if encoded, err := json.Marshal(item["output"]); err == nil {
+							text = string(encoded)
+						}
 					}
 				}
+				content = text
 			}
 			messages = append(messages, map[string]interface{}{
 				"role": "tool", "tool_call_id": id, "name": name, "content": content,
