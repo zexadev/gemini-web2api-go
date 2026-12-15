@@ -1054,6 +1054,11 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		// one extra video per attempt (burning daily quota). Once a conversation id
 		// exists, treat it as accepted and let fetchMediaArtifacts poll hNvQHb.
 		if !hasContentFrame(string(raw)) && !videoAccepted(mc.Tool, string(raw)) {
+			if hasBardError(string(raw), 1061) {
+				lastErr = errAccountNoGemini
+				logf("账号 #%d 回 1061（Gemini 对这个号不可用），不重试", cookieID)
+				break
+			}
 			lastErr = fmt.Errorf("upstream returned no content frame (raw %d bytes)", len(raw))
 			if pickedOK {
 				// 记进代理健康度：1155 跟出口质量强相关（干净出口 60+ 次 0 发生，
@@ -1500,6 +1505,25 @@ func textsInLine(line string) []string {
 // "I seem to be encountering an error" / "Sorry, something went wrong" 这类固定句子，
 // 不是模型真回答（#68）。
 var errUpstreamFailureReply = errors.New("upstream returned a failure reply (inner[31] set)")
+
+// errAccountNoGemini 是上游回 BardErrorInfo 1061「Gemini isn't available for your account」：
+// 0.2 秒回、没有内容帧（#146，Workspace 号带 inner[49]=40 时 100% 出现）。它是账号 + 请求
+// 形状决定的，不是瞬时抖动，重发只会原样再来一次，所以不进空响应重试。
+var errAccountNoGemini = errors.New("upstream: Gemini isn't available for this account (BardErrorInfo 1061)")
+
+var bardErrorCodeRe = regexp.MustCompile(`BardErrorInfo\\?",\[(\d+)`)
+
+// hasBardError 判断响应里有没有某个 BardErrorInfo 错误码。**只能拿来认具体的码**，不能用
+// 「有没有 BardErrorInfo」判失败：正常响应的结束帧也带 1096。
+func hasBardError(raw string, code int) bool {
+	want := strconv.Itoa(code)
+	for _, m := range bardErrorCodeRe.FindAllStringSubmatch(raw, -1) {
+		if m[1] == want {
+			return true
+		}
+	}
+	return false
+}
 
 // errUpstreamTimeout 标记新协议（processSession）等满 request_timeout_sec 的超时；
 // 老协议的超时由 http 客户端报出，靠 net.Error.Timeout() 认（见 isUpstreamTimeout）。

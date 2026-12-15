@@ -648,3 +648,18 @@ func TestDeltaTrackerHoldsPartialCite(t *testing.T) {
 		t.Fatalf("got %q diverged=%v", out, d.diverged)
 	}
 }
+
+// #146：Workspace 号带 inner[49]=40 时上游 0.2 秒回 269 字节、只有 1061 错误帧。
+// 按码认出来不重试；正常响应结束帧里的 1096 不能被当成 1061。
+func TestHasBardError(t *testing.T) {
+	raw1061 := ")]}'\n\n180\n" +
+		`[["wrb.fr",null,null,null,null,[7,null,[["type.googleapis.com/assistant.boq.bard.application.BardErrorInfo",[1061,null,"Gemini isn't available for your account. (1061)"]]]]]]` + "\n"
+	if !hasBardError(raw1061, 1061) || hasContentFrame(raw1061) {
+		t.Error("1061 错误帧没认出来")
+	}
+	for _, raw := range []string{okRaw, rejectedRaw} {
+		if hasBardError(raw, 1061) || !hasBardError(raw, 1096) {
+			t.Error("1096 结束帧被误认")
+		}
+	}
+}
