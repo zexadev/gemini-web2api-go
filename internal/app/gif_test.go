@@ -109,3 +109,18 @@ func TestFetchGIFArtifactsRefusal(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// gemini-gif：生图工具 + 选项 64，要登录，提示词前写明要 GIF（只发选项不提 GIF，上游出静态图）。
+func TestGIFModel(t *testing.T) {
+	mc, ok := Models["gemini-gif"]
+	if !ok || mc.Tool != toolImage || mc.ToolOption != toolOptionGIF {
+		t.Fatalf("gemini-gif = %+v", mc)
+	}
+	if !modelNeedsLogin(mc) {
+		t.Fatal("gemini-gif needs a signed-in cookie")
+	}
+	p := gifPrompt("一只柴犬在雪地里打滚")
+	if !strings.Contains(p, "animated GIF") || !strings.HasSuffix(p, "一只柴犬在雪地里打滚") {
+		t.Fatalf("gifPrompt = %q", p)
+	}
+}

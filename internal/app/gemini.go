@@ -110,6 +110,9 @@ type ModelConfig struct {
 	AnonMode int
 	// VideoAspect is the inner[55] aspect code for video: 16 = 16:9 (default), 17 = 9:16.
 	VideoAspect int
+	// ToolOption 是工具的选项编号，发在 inner[55]=[[ToolOption]]（编号取自 otAQ7b 的选项组，
+	// 2026-12-15 抓包）：生图工具 14 下 64=GIF（toolOptionGIF）。视频的画幅仍走 VideoAspect。
+	ToolOption int
 	// PinAccountID forces the request onto one cookie-pool account (no fallback to
 	// others). Required to continue a conversation, which lives in that account.
 	PinAccountID int64
@@ -198,6 +201,8 @@ var Models = map[string]ModelConfig{
 	// 取回，以 base64 data URL 塞进 content 返回。都要登录态，没 cookie 时不暴露。
 	"gemini-image": {HexID: hexFlash36, Mode: 1, Tool: toolImage, Desc: "Image generation (Nano Banana); returns a base64 data URL; needs a signed-in cookie"},
 	"gemini-music": {HexID: hexFlash36, Mode: 1, Tool: toolMusic, Desc: "Music generation (Lyria, ~30s); returns a base64 data URL; needs a signed-in cookie"},
+	// 动图：生图工具 + 选项 64，上游走视频那条异步链路，成品在 hNvQHb 里（见 fetchGIFArtifacts）。
+	"gemini-gif":   {HexID: hexFlash36, Mode: 1, Tool: toolImage, ToolOption: toolOptionGIF, Desc: "Animated GIF generation (async, ~30-60s, 640x360); returns a base64 data URL; needs a signed-in cookie (verified on a paid account)"},
 	"gemini-video": {HexID: hexFlash36, Mode: 1, Tool: toolVideo, Desc: "Video generation (Veo, async); returns a base64 data URL; needs a signed-in cookie (usually a paid account)"},
 	// 画布：生成 immersive 交互 HTML 文档，内联返回（不是二进制、不用下载）。要登录态。
 	"gemini-canvas": {HexID: hexFlash36, Mode: 1, Tool: toolCanvas, Desc: "Canvas: generates an interactive HTML document (returned inline as a ```html block); needs a signed-in cookie"},
@@ -296,8 +301,19 @@ func temporaryChatEligible() bool {
 // hNvQHb 会话历史里，而临时对话的会话 hNvQHb 只回一个空壳（2026-12-03 Ultra 号，#102：
 // 视频开临时对话 3/3 取回失败、hNvQHb 约 266 字节无下载链，只去掉 inner[45] 那次取回 MP4；
 // 音乐同样失败）。生图不受影响，链接在生成响应里。不留会话改由取回后的自动删会话兜底。
+// 动图（gemini-gif）走的是视频那条链路，成品也只在 hNvQHb 里，一样排除。
 func temporaryChatFor(mc ModelConfig) bool {
-	return temporaryChatEligible() && mc.Tool != toolVideo && mc.Tool != toolMusic
+	return temporaryChatEligible() && mc.Tool != toolVideo && mc.Tool != toolMusic && mc.ToolOption != toolOptionGIF
+}
+
+// toolOptionGIF 是生图工具（14）的「GIF」格式选项（otAQ7b 选项组 247：65=图片、64=GIF）。
+const toolOptionGIF = 64
+
+// gifPrompt 在提示词前写明要 GIF。真正让上游出动图的是提示词，选项 64 只是照浏览器发：
+// 2026-12-15 付费号老协议实测，只发 64、提示词不提 GIF 2/2 出静态图；提示词写 GIF、不发 64 2/2 出动图；
+// 两者都有 6/6 出动图（其中一次带了输入图）。
+func gifPrompt(prompt string) string {
+	return "Create an animated GIF: " + prompt
 }
 
 // availableModels 返回当前配置下值得暴露的模型。
@@ -834,6 +850,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		})
 	}
 
+	if mc.ToolOption == toolOptionGIF {
+		prompt = gifPrompt(prompt)
+	}
 	inner := make([]interface{}, innerSlots)
 	if len(files) > 0 {
 		// 形状逐字取自浏览器抓包：
@@ -920,6 +939,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			aspect = 17
 		}
 		inner[55] = []interface{}{[]interface{}{aspect}}
+	} else if mc.ToolOption > 0 {
+		inner[55] = []interface{}{[]interface{}{mc.ToolOption}}
 	}
 
 	innerJSON, err := json.Marshal(inner)
