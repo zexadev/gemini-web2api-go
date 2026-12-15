@@ -648,7 +648,13 @@ func acquireCheckSlot(preferProxyID int64, wait time.Duration) (Proxy, bool, err
 
 // CookieCheck 是一次 cookie 有效性检测的结果。
 type CookieCheck struct {
-	OK        bool   `json:"ok"`
+	ID    int64  `json:"id,omitempty"`    // 一键检测的结果里才填
+	Label string `json:"label,omitempty"` // 同上
+	OK    bool   `json:"ok"`
+	// Dead：明确是 cookie 失效（页面没有登录态、401/403、跳登录页且不是 #144 那种会话
+	// 还活着的情况，判据同 markXSRFFailure）。断网、被 /sorry 拦、拿不到出口时 OK 和
+	// Dead 都是 false：说明不了号的死活。
+	Dead      bool   `json:"dead"`
 	Detail    string `json:"detail"`
 	ProxyName string `json:"proxy_name"`
 	TookMs    int64  `json:"took_ms"`
@@ -685,7 +691,8 @@ func checkAccountCookie(a CookieAccount) CookieCheck {
 		if loginRedirectWhileAlive(a.ID, err) {
 			detail = "页面跳到了登录页，但这个号刚换发过 1PSIDTS、会话还活着，这次不计失败，稍后再检测"
 		}
-		return CookieCheck{Detail: detail, ProxyName: name, TookMs: took}
+		dead := xsrfErrBlamesCookie(err) && !loginRedirectWhileAlive(a.ID, err)
+		return CookieCheck{Dead: dead, Detail: detail, ProxyName: name, TookMs: took}
 	}
 	markAccountResult(a.ID, true, "")
 	detail := "登录态有效"

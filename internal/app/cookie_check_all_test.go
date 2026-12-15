@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -37,4 +38,64 @@ func TestAcquireCheckSlotWaitsForConcurrency(t *testing.T) {
 		t.Fatalf("ok=%v err=%v, want the concurrent RateLimitError", ok, err)
 	}
 	releaseSlot(got.ID)
+}
+
+// 一键检测：并行跑，按页面结果分成有效 / 失效 / 检测不了；出口问题不算失效。
+func TestCheckAllAccountsClassifies(t *testing.T) {
+	withTestProxySlot(t, Proxy{ID: 99901302, Name: "check", URL: "http://check-all.invalid", Enabled: true}, nil)
+	old := fetchAppTokensFn
+	t.Cleanup(func() { fetchAppTokensFn = old })
+	cookies := map[string]string{
+		"valid":   "SAPISID=check-all-valid; SID=1",
+		"dead":    "SAPISID=check-all-dead; SID=1",
+		"network": "SAPISID=check-all-network; SID=1",
+	}
+	ids := map[string]int64{}
+	for name, c := range cookies {
+		id, err := accountAdd("check-all-"+name, c, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = id
+		c := c
+		t.Cleanup(func() { _ = accountDelete(id); invalidateXSRF(c) })
+	}
+	var mu sync.Mutex
+	inflight, peak := 0, 0
+	fetchAppTokensFn = func(cookie string, _ int, _ string) (xsrfEntry, error) {
+		mu.Lock()
+		inflight++
+		if inflight > peak {
+			peak = inflight
+		}
+		mu.Unlock()
+		time.Sleep(150 * time.Millisecond)
+		mu.Lock()
+		inflight--
+		mu.Unlock()
+		switch cookie {
+		case cookies["valid"]:
+			return xsrfEntry{token: "t", fetched: time.Now()}, nil
+		case cookies["dead"]:
+			return xsrfEntry{}, errMissingXSRFToken
+		}
+		return xsrfEntry{}, errors.New("fetch /app: EOF")
+	}
+
+	got := map[int64]CookieCheck{}
+	for _, c := range checkAllAccounts() {
+		got[c.ID] = c
+	}
+	if c := got[ids["valid"]]; !c.OK || c.Dead || c.Label != "check-all-valid" {
+		t.Errorf("valid account: %+v", c)
+	}
+	if c := got[ids["dead"]]; c.OK || !c.Dead {
+		t.Errorf("dead account: %+v", c)
+	}
+	if c := got[ids["network"]]; c.OK || c.Dead {
+		t.Errorf("a network error must not count as dead: %+v", c)
+	}
+	if peak < 2 {
+		t.Errorf("checks ran one at a time (peak %d)", peak)
+	}
 }
