@@ -662,7 +662,11 @@ func checkAccountCookie(a CookieAccount) CookieCheck {
 	if err != nil {
 		// 断网、被拦这类不是 cookie 的错，不动健康度（也不算成功）
 		markXSRFFailure(a.ID, err)
-		return CookieCheck{Detail: explainCookieFailure(err), ProxyName: name, TookMs: took}
+		detail := explainCookieFailure(err)
+		if loginRedirectWhileAlive(a.ID, err) {
+			detail = "页面跳到了登录页，但这个号刚换发过 1PSIDTS、会话还活着，这次不计失败，稍后再检测"
+		}
+		return CookieCheck{Detail: detail, ProxyName: name, TookMs: took}
 	}
 	markAccountResult(a.ID, true, "")
 	detail := "登录态有效"
