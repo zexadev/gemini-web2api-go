@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -118,10 +119,10 @@ func TestMixedAttachmentLimits(t *testing.T) {
 	if files, err := collectImages([]map[string]interface{}{{"content": parts}}, ""); err != nil || len(files) != 10 {
 		t.Fatalf("mixed limit rejected valid count: files=%d err=%v", len(files), err)
 	}
-	// The count also spans message boundaries; the eleventh must fail locally.
-	messages := []map[string]interface{}{{"content": parts}, {"content": []interface{}{documentPart("extra.txt", "eleven")}}}
-	if _, err := collectImages(messages, ""); err == nil {
-		t.Fatal("mixed attachments bypassed count limit")
+	// 最新一条消息自己超过 10 个：照旧报错。
+	over := append(append([]interface{}{}, parts...), documentPart("extra.txt", "eleven"))
+	if _, err := collectImages([]map[string]interface{}{{"content": over}}, ""); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("latest message bypassed count limit: %v", err)
 	}
 	// Stay within the existing per-video limit while exceeding the combined limit.
 	large := base64.StdEncoding.EncodeToString(make([]byte, maxVideoBytes))
@@ -129,6 +130,43 @@ func TestMixedAttachmentLimits(t *testing.T) {
 	if _, err := collectImages([]map[string]interface{}{{"content": []interface{}{video, video, documentPart("extra.txt", "one byte over")}}}, ""); err == nil || !strings.Contains(err.Error(), "total inline limit") {
 		t.Fatalf("combined byte limit not enforced: %v", err)
 	}
+}
+
+// #129：历史消息里的附件凑起来超上限时，从新往旧挑，丢最早的，不报错；
+// 最新一条消息里的全收，返回顺序仍是出现顺序。
+func TestHistoryAttachmentsKeepNewest(t *testing.T) {
+	doc := func(name string) interface{} { return documentPart(name, "x") }
+	t.Run("count", func(t *testing.T) {
+		var messages []map[string]interface{}
+		for i := 1; i <= 12; i++ { // 12 轮历史，每轮一个附件（像 agent 每次用工具看一张图）
+			messages = append(messages, map[string]interface{}{"role": "tool", "content": []interface{}{doc(fmt.Sprintf("h%02d.txt", i))}})
+		}
+		messages = append(messages, map[string]interface{}{"role": "user", "content": []interface{}{doc("now1.txt"), doc("now2.txt")}})
+		files, err := collectImages(messages, "")
+		if err != nil || len(files) != maxAttachmentFiles {
+			t.Fatalf("history over the cap should keep the newest %d: files=%d err=%v", maxAttachmentFiles, len(files), err)
+		}
+		var names []string
+		for _, f := range files {
+			names = append(names, f.Name)
+		}
+		want := "h05.txt h06.txt h07.txt h08.txt h09.txt h10.txt h11.txt h12.txt now1.txt now2.txt"
+		if got := strings.Join(names, " "); got != want {
+			t.Fatalf("kept %q, want %q", got, want)
+		}
+	})
+	t.Run("bytes", func(t *testing.T) {
+		// 历史里的大视频装不下就丢，最新消息里的照收（两个 30 MiB 合计超 50 MiB）。
+		large := base64.StdEncoding.EncodeToString(make([]byte, 30<<20))
+		video := map[string]interface{}{"type": "video_url", "video_url": map[string]interface{}{"url": "data:video/mp4;base64," + large}}
+		files, err := collectImages([]map[string]interface{}{
+			{"role": "user", "content": []interface{}{video}},
+			{"role": "user", "content": []interface{}{doc("q.txt"), video}},
+		}, "")
+		if err != nil || len(files) != 2 || files[0].Name != "q.txt" || files[1].Kind != 2 {
+			t.Fatalf("history bytes over the cap should drop the old video: files=%d err=%v", len(files), err)
+		}
+	})
 }
 
 func TestChatInputAudio(t *testing.T) {

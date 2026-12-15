@@ -40,24 +40,49 @@ type pendingUpload struct {
 // video_url、input_video。
 // 图片来源支持 data URL 和 http(s) 链接，后者会下载下来再传 —— 直接把链接给上游
 // 是不行的，它只认自己存储里的附件。
+//
+// 数量和总字节上限从新往旧挑（#129）：最新一条消息里的附件必须全收，超了报错；
+// 更早消息里的挑到装不下为止，再旧的丢掉、记一行日志。历史里的附件每轮都跟着重传，
+// agent 用工具看的截图越积越多，一律报错的话会话撞上上限后每一轮都失败；
+// 丢掉的只是最早的几张历史图。返回的附件仍按出现顺序。
 func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendingUpload, error) {
-	var out []pendingUpload
-	totalBytes := 0
-	for _, a := range listInputAttachments(messages) {
-		if !a.fileIDOnly() && len(out) >= maxAttachmentFiles {
-			return nil, fmt.Errorf("at most %d attachments per request", maxAttachmentFiles)
+	all := listInputAttachments(messages)
+	latest := len(messages) - 1
+	var picked []pendingUpload // 从新往旧
+	totalBytes, dropped := 0, 0
+	for i := len(all) - 1; i >= 0; i-- {
+		a := all[i]
+		current := a.msg == latest
+		if len(picked) >= maxAttachmentFiles {
+			if !current {
+				dropped = i + 1
+				break
+			}
+			if !a.fileIDOnly() { // 只给 file_id 的照旧报它自己的错
+				return nil, fmt.Errorf("at most %d attachments in the latest message", maxAttachmentFiles)
+			}
 		}
-		file, err := loadInputAttachment(a, proxyURL, len(out)+1)
+		file, err := loadInputAttachment(a, proxyURL, i+1)
 		if err != nil {
 			return nil, err
 		}
-		totalBytes += len(file.Data)
-		if totalBytes > maxAttachmentBytes {
-			return nil, fmt.Errorf("attachments exceed the %d MiB total inline limit", maxAttachmentBytes>>20)
+		if totalBytes+len(file.Data) > maxAttachmentBytes {
+			if current {
+				return nil, fmt.Errorf("attachments in the latest message exceed the %d MiB total inline limit", maxAttachmentBytes>>20)
+			}
+			dropped = i + 1
+			break
 		}
-		out = append(out, file)
+		totalBytes += len(file.Data)
+		picked = append(picked, file)
 	}
-	return out, nil
+	if dropped > 0 {
+		logf("[attachments] 附件超过 %d 个或 %d MiB，丢掉历史消息里最早的 %d 个", maxAttachmentFiles, maxAttachmentBytes>>20, dropped)
+	}
+	for l, r := 0, len(picked)-1; l < r; l, r = l+1, r-1 {
+		picked[l], picked[r] = picked[r], picked[l]
+	}
+	return picked, nil
 }
 
 // inputAttachment 是 messages 里的一段附件，还没解码或下载。
