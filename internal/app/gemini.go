@@ -296,8 +296,8 @@ func temporaryChatEligible() bool {
 // hNvQHb 会话历史里，而临时对话的会话 hNvQHb 只回一个空壳（2026-12-03 Ultra 号，#102：
 // 视频开临时对话 3/3 取回失败、hNvQHb 约 266 字节无下载链，只去掉 inner[45] 那次取回 MP4；
 // 音乐同样失败）。生图不受影响，链接在生成响应里。不留会话改由取回后的自动删会话兜底。
-func temporaryChatFor(tool int) bool {
-	return temporaryChatEligible() && tool != toolVideo && tool != toolMusic
+func temporaryChatFor(mc ModelConfig) bool {
+	return temporaryChatEligible() && mc.Tool != toolVideo && mc.Tool != toolMusic
 }
 
 // availableModels 返回当前配置下值得暴露的模型。
@@ -883,7 +883,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	// 临时对话（#34）：inner[45]=1 让这条不进账号的会话列表、不入训练。只在有登录
 	// cookie 时发——匿名本就不落账号，发了也没意义且没验过。multi_turn 开着时
 	// temporaryChatEligible 直接为假（两者冲突，见那里）。视频、音乐不发，见 temporaryChatFor。
-	tempChat := temporaryChatFor(mc.Tool) && cookieStr != ""
+	tempChat := temporaryChatFor(mc) && cookieStr != ""
 	if tempChat {
 		inner[45] = 1
 	}

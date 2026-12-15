@@ -37,14 +37,14 @@ func TestTemporaryChatForSkipsHistoryTools(t *testing.T) {
 	rtVal.MultiTurn = false
 	rtMu.Unlock()
 	for tool, want := range map[int]bool{0: true, toolImage: true, toolVideo: false, toolMusic: false} {
-		if got := temporaryChatFor(tool); got != want {
+		if got := temporaryChatFor(ModelConfig{Tool: tool}); got != want {
 			t.Errorf("tool=%d => %v, 期望 %v", tool, got, want)
 		}
 	}
 	rtMu.Lock()
 	rtVal.TemporaryChat = false
 	rtMu.Unlock()
-	if temporaryChatFor(0) {
+	if temporaryChatFor(ModelConfig{}) {
 		t.Error("temporary_chat 关着时不该走临时对话")
 	}
 }
