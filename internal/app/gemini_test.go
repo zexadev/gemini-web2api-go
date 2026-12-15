@@ -663,3 +663,15 @@ func TestHasBardError(t *testing.T) {
 		}
 	}
 }
+
+// #91：带工具时提示词要明说没有工具调用预算；不带工具时不加。
+func TestToolPromptSaysNoBudget(t *testing.T) {
+	msgs := []map[string]interface{}{{"role": "user", "content": "list files"}}
+	tools := []map[string]interface{}{{"type": "function", "function": map[string]interface{}{"name": "run_command"}}}
+	if p := mustPrompt(t, msgs, tools, nil); !strings.Contains(p, "There is NO limit on tool calls") {
+		t.Fatal("带工具的提示词缺少「没有次数限制」")
+	}
+	if p := mustPrompt(t, msgs, nil, nil); strings.Contains(p, "NO limit") {
+		t.Fatal("不带工具时不该加")
+	}
+}

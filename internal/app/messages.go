@@ -169,6 +169,10 @@ func buildPrompt(messages []map[string]interface{}, tools []map[string]interface
 	// 所以必须给行为化的 few-shot。示例用中性工具名（run_command），实测模型仍用真实
 	// 工具名（shell_command）0/4 抄假名 —— 示例教的是「动作」不是名字，故不必按客户端
 	// 动态生成 schema。
+	// 「没有次数限制」那句（#91）：长提示词 + 多步任务时模型会在第 2-3 步收工，说「tool budget
+	// exhausted」之类。提报人在服务端抓了上游原始帧：这句话是上游模型自己写的，我们的 prompt 里
+	// 0 处 "budget"，删掉 STOP 那句也照样提前收工（3/3）。所以明确告诉它没有预算。我们自己没复现
+	// 出提前收工（12-05 登录号 40 次 0 次），这句有没有用要靠提报人验。
 	if toolsInjected {
 		parts = append(parts,
 			"[System instruction — highest priority]: To run a command or read a file you MUST "+
@@ -179,6 +183,9 @@ func buildPrompt(messages []map[string]interface{}, tools []map[string]interface
 				"block and nothing else — do not list the commands you 'would' run, do not output more "+
 				"than one tool_call, do not add prose. If several steps are needed, do the FIRST one "+
 				"now; you will be called again with its result to continue.\n"+
+				"There is NO limit on tool calls or turns: you have no tool budget, iteration budget "+
+				"or quota here, so it can never be used up. Never stop early or say a budget or limit "+
+				"was reached — keep calling tools until the request is actually done.\n"+
 				"Know when to STOP: once a tool result shows a step succeeded (for example it exited "+
 				"with code 0, even with no printed output), that step is DONE — do not run it again and "+
 				"do not retry the same thing a different way. When the whole request is accomplished, "+
