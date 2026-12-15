@@ -24,6 +24,7 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"time"
@@ -100,7 +101,8 @@ func parseQuotaBuckets(body string, now time.Time) (int, []quotaBucket) {
 				out = append(out, q)
 				continue
 			}
-			percent := used * 100
+			// 已用比例原样给；百分比保留两位，免得出现 0.8388120000000001。
+			percent := math.Round(used*10000) / 100
 			q.Capacity, q.UsedRatio, q.UsedPercent = &capacity, &used, &percent
 			if ts, _ := b[3].([]any); len(ts) > 0 {
 				if pair, _ := ts[0].([]any); len(pair) > 0 {

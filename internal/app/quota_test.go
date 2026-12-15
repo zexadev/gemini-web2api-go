@@ -110,7 +110,7 @@ func TestParseQuotaBucketsOverageCredits(t *testing.T) {
 	if tier != 1 || len(bs) != 3 {
 		t.Fatalf("tier=%d buckets=%d", tier, len(bs))
 	}
-	if bs[0].Window != "5h" || bs[1].Window != "weekly" || *bs[1].Capacity != 12096 {
+	if bs[0].Window != "5h" || bs[1].Window != "weekly" || *bs[1].Capacity != 12096 || *bs[1].UsedPercent != 0.84 || *bs[1].UsedRatio != 0.00838812 {
 		t.Errorf("windows wrong: %+v %+v", bs[0], bs[1])
 	}
 	c := bs[2]
