@@ -339,3 +339,27 @@ func TestRenderUIImageGenerationTagOnly(t *testing.T) {
 		}
 	}
 }
+
+// #130：动作卡片的占位链也去掉。原文取自 2026-08-04 抓包（「播放音乐」回答的正文末尾）。
+func TestStripActionCardPlaceholder(t *testing.T) {
+	in := "好的，为您播放欢快动听的音乐，祝您心情愉快！\nhttp://googleusercontent.com/action_card_content/0"
+	want := "好的，为您播放欢快动听的音乐，祝您心情愉快！\n"
+	final := stripImagePlaceholders(in, true)
+	if final != want {
+		t.Fatalf("got %q", final)
+	}
+	for i := 1; i <= len(in); i++ {
+		got := stripImagePlaceholders(in[:i], false)
+		if !strings.HasPrefix(final, got) {
+			t.Fatalf("前 %d 字节的输出不是最终输出的前缀: %q", i, got)
+		}
+		if strings.Contains(got, "googleusercontent") || strings.HasSuffix(got, "http") {
+			t.Fatalf("前 %d 字节漏出半条占位链: %q", i, got)
+		}
+	}
+	// 同域名的别的路径不动
+	other := "see http://googleusercontent.com/other_content/0"
+	if got := stripImagePlaceholders(other, true); got != other {
+		t.Fatalf("got %q", got)
+	}
+}

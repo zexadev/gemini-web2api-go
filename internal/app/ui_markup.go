@@ -536,27 +536,40 @@ func renderedTextsInLine(line string, final bool) []string {
 	return ts
 }
 
-// 生图回复的正文里带一行 http://googleusercontent.com/image_generation_content/0_N，
-// 是网页前端放图片的占位，打不开。真图我们另行下载附在末尾，这行对客户端只是噪音。
-var imagePlaceholderRe = regexp.MustCompile(regexp.QuoteMeta(imageGenPlaceholderPrefix) + `\d+(?:_\d+)?[ \t]*\n?`)
+// 正文里的两种占位链，都是网页前端放卡片的位置，网页外打不开，对客户端只是噪音：
+//   - image_generation_content/0_N：生图回复里放图片的位置。真图我们另行下载附在末尾。
+//   - action_card_content/N：动作卡片（「在 YouTube Music 播放」、表格回答末尾那条，#130），
+//     单独一行写在正文里，卡片内容在响应的别处。
+const actionCardPlaceholderPrefix = "http://googleusercontent.com/action_card_content/"
 
-// stripImagePlaceholders 去掉正文里的生图占位链，位置不限。
+var (
+	placeholderPrefixes = []string{imageGenPlaceholderPrefix, actionCardPlaceholderPrefix}
+	imagePlaceholderRe  = regexp.MustCompile(`(?:` + regexp.QuoteMeta(imageGenPlaceholderPrefix) + `|` +
+		regexp.QuoteMeta(actionCardPlaceholderPrefix) + `)\d+(?:_\d+)?[ \t]*\n?`)
+)
+
+// stripImagePlaceholders 去掉正文里的占位链（生图、动作卡片），位置不限。
 // final=false 时末尾若是占位链的半截前缀先扣住，免得流式把半条链吐出去。
 func stripImagePlaceholders(text string, final bool) string {
 	if !final {
 		// 占位链一直延伸到末尾时还可能在长（0_ → 0_480），整段扣住
-		if i := strings.LastIndex(text, imageGenPlaceholderPrefix); i >= 0 &&
-			strings.Trim(text[i+len(imageGenPlaceholderPrefix):], "0123456789_") == "" {
-			text = text[:i]
+		for _, p := range placeholderPrefixes {
+			if i := strings.LastIndex(text, p); i >= 0 && strings.Trim(text[i+len(p):], "0123456789_") == "" {
+				text = text[:i]
+			}
 		}
 	}
-	if strings.Contains(text, imageGenPlaceholderPrefix) {
+	if strings.Contains(text, googleUserContentPrefix) {
 		text = imagePlaceholderRe.ReplaceAllString(text, "")
 	}
 	if !final {
-		tail := text[strings.LastIndexAny(text, " \t\n")+1:]
-		if tail != "" && strings.HasPrefix(imageGenPlaceholderPrefix, tail) {
-			text = text[:len(text)-len(tail)]
+		if tail := text[strings.LastIndexAny(text, " \t\n")+1:]; tail != "" {
+			for _, p := range placeholderPrefixes {
+				if strings.HasPrefix(p, tail) {
+					text = text[:len(text)-len(tail)]
+					break
+				}
+			}
 		}
 	}
 	return text
