@@ -143,15 +143,8 @@ func responsesToMessages(req map[string]interface{}) []map[string]interface{} {
 		}
 		content := interface{}(contentToString(item["content"]))
 		// 有附件时保留原数组给 collectImages；纯文本照旧压成字符串。
-		if parts, ok := item["content"].([]interface{}); ok {
-			for _, rawPart := range parts {
-				if part, ok := rawPart.(map[string]interface{}); ok {
-					switch getStr(part, "type") {
-					case "input_file", "file", "input_audio", "input_image", "image_url", "input_video", "video_url":
-						content = parts
-					}
-				}
-			}
+		if parts := attachmentParts(item["content"]); parts != nil {
+			content = parts
 		}
 		messages = append(messages, map[string]interface{}{"role": role, "content": content})
 	}
@@ -163,4 +156,21 @@ func responsesCallID(item map[string]interface{}) string {
 		return id
 	}
 	return getStr(item, "id")
+}
+
+// attachmentParts 在内容数组里有附件（图片、视频、音频、文件）时原样返回数组，否则返回 nil。
+func attachmentParts(content interface{}) []interface{} {
+	parts, ok := content.([]interface{})
+	if !ok {
+		return nil
+	}
+	for _, rawPart := range parts {
+		if part, ok := rawPart.(map[string]interface{}); ok {
+			switch getStr(part, "type") {
+			case "input_file", "file", "input_audio", "input_image", "image_url", "input_video", "video_url":
+				return parts
+			}
+		}
+	}
+	return nil
 }
