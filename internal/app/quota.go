@@ -121,6 +121,16 @@ func quotaFor(a CookieAccount, now time.Time) accountQuotaView {
 		if err != nil {
 			return err
 		}
+		// 先按 tier.go 的判据认档位：Workspace 号回 1007、上游报错或格式变了都拿不到档位，
+		// 不这样判就会当成「没有额度桶」返回空列表、也不带 error。
+		tier, err := parseTierPayload(body)
+		if err != nil {
+			return err
+		}
+		if tier == tierWorkspace {
+			v.Tier = tier
+			return fmt.Errorf("Workspace account: Gemini does not report usage limits for it (jSf9Qc 1007)")
+		}
 		v.Tier, v.Buckets = parseQuotaBuckets(body, now)
 		if v.Buckets == nil {
 			v.Buckets = []quotaBucket{}
