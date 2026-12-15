@@ -23,7 +23,8 @@ import (
 //
 //  2. 浏览器 iframe 那条：先 GET RotateCookiesPage 拿会话 id，再 POST
 //     `[658,"<id>"]`。只刷新 SIDCC / `__Secure-1PSIDCC` / `__Secure-3PSIDCC`，
-//     间隔由页面 init(...) 最后一个参数给出（实测 600 秒）。
+//     间隔由页面 init(...) 最后一个参数给出（实测 600 秒）。哨兵在续的号不发
+//     这条（见 rotateAccount）。
 //
 // 以前只做了第 2 条，所以号大概半小时就死（issue #6）。Chrome 新版本还有
 // DBSC 设备绑定（GET /RotateBoundCookies + 签名 JWT），那条我们复刻不了；
@@ -65,7 +66,7 @@ var (
 // 第一个参数是这个会话的标识，最后一个是下次轮转的间隔秒数。
 var rotateInitRe = regexp.MustCompile(`init\('([^']{4,64})'\s*,\s*([0-9.]+)\s*,[^)]*?([0-9.]+)\s*\)`)
 
-// rotateAccount 给一个账号做一次保活：先刷 1PSIDTS，再刷 SIDCC。
+// rotateAccount 给一个账号做一次保活：先用哨兵刷 1PSIDTS；哨兵没在续这个号时再刷 SIDCC。
 // 返回服务端建议的下次间隔，以及这一轮实际刷新的 cookie 名。
 func rotateAccount(a CookieAccount) (time.Duration, []string, error) {
 	proxyURL := ""
@@ -87,7 +88,16 @@ func rotateAccount(a CookieAccount) (time.Duration, []string, error) {
 		names = append(names, n...)
 	}
 
-	if left := sidccBackoffLeft(a.ID); left > 0 {
+	if sessionProvenAlive(a.ID) {
+		// 哨兵在续这个号（刚换发出 1PSIDTS、之后没被拒），SIDCC 那条不发（#136）：
+		//   - 续命靠的是 1PSIDTS。只刷 SIDCC、每 10 分钟一次的号照样 92 分钟死；
+		//     哨兵的响应里本来也带新的 __Secure-1PSIDCC。
+		//   - 紧跟在哨兵成功后面发的这条，issue 里贴过的日志全是同一秒 429
+		//     （identity.hfcr 600）；#136 两天 240 次没成过一次，号一直正常。
+		//     结果从来没被用上，只多两个请求和一行限流日志。
+		// 哨兵用不上的号照旧发：没有 __Secure-1PSID 的，哨兵被 401/403 的（Chrome
+		// 设备绑定号，sessionProvenAlive 永远为假）。
+	} else if left := sidccBackoffLeft(a.ID); left > 0 {
 		// 不发请求。记成错误，只在 1PSIDTS 也没刷到时才返回，面板按钮据此不显示「保活成功」。
 		sidccErr = fmt.Errorf("SIDCC 保活被限流，%s 后再试", left.Round(time.Second))
 	} else {
