@@ -485,6 +485,7 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 		if pickedOK {
 			recordProxyResult(p.ID, true, "")
 		}
+		markCookieByStatus(conv.accountID, 200, "")
 		result := &StreamResult{
 			Emitted:          tracker.emitted,
 			EmittedReasoning: rtracker.emitted,
