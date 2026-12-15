@@ -43,18 +43,39 @@ type pendingUpload struct {
 func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendingUpload, error) {
 	var out []pendingUpload
 	totalBytes := 0
-	appendUpload := func(file pendingUpload) error {
-		if len(out) >= maxAttachmentFiles {
-			return fmt.Errorf("at most %d attachments per request", maxAttachmentFiles)
+	for _, a := range listInputAttachments(messages) {
+		if !a.fileIDOnly() && len(out) >= maxAttachmentFiles {
+			return nil, fmt.Errorf("at most %d attachments per request", maxAttachmentFiles)
+		}
+		file, err := loadInputAttachment(a, proxyURL, len(out)+1)
+		if err != nil {
+			return nil, err
 		}
 		totalBytes += len(file.Data)
 		if totalBytes > maxAttachmentBytes {
-			return fmt.Errorf("attachments exceed the %d MiB total inline limit", maxAttachmentBytes>>20)
+			return nil, fmt.Errorf("attachments exceed the %d MiB total inline limit", maxAttachmentBytes>>20)
 		}
 		out = append(out, file)
-		return nil
 	}
-	for _, m := range messages {
+	return out, nil
+}
+
+// inputAttachment 是 messages 里的一段附件，还没解码或下载。
+type inputAttachment struct {
+	msg  int // 所在消息的下标
+	part map[string]interface{}
+	typ  string // 段的 type
+	src  string // 图片/视频的来源（data URL 或 http(s)）；文档、音频和只给 file_id 的图为空
+}
+
+// fileIDOnly 是只给了 file_id、没有可取字节来源的 input_image。
+func (a inputAttachment) fileIDOnly() bool { return a.typ == "input_image" && a.src == "" }
+
+// listInputAttachments 按出现顺序列出附件段，不解码也不下载。
+// 图片/视频没有来源的段跳过，只给 file_id 的 input_image 除外（留给 loadInputAttachment 报错）。
+func listInputAttachments(messages []map[string]interface{}) []inputAttachment {
+	var out []inputAttachment
+	for i, m := range messages {
 		parts, ok := m["content"].([]interface{})
 		if !ok {
 			continue
@@ -64,40 +85,11 @@ func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendin
 			if !ok {
 				continue
 			}
+			typ := getStr(cm, "type")
 			var src string
-			switch getStr(cm, "type") {
-			case "input_audio":
-				if len(out) >= maxAttachmentFiles {
-					return nil, fmt.Errorf("at most %d attachments per request", maxAttachmentFiles)
-				}
-				audio, ok := cm["input_audio"].(map[string]interface{})
-				if !ok {
-					return nil, fmt.Errorf("audio %d: expected input_audio object", len(out)+1)
-				}
-				format := strings.ToLower(getStr(audio, "format"))
-				mt := map[string]string{"wav": "audio/wav", "mp3": "audio/mpeg"}[format]
-				if mt == "" {
-					return nil, fmt.Errorf("audio %d: input_audio format must be wav or mp3", len(out)+1)
-				}
-				file, err := materializeDocument(map[string]interface{}{"type": "input_file", "filename": fmt.Sprintf("audio%d.%s", len(out)+1, format), "mime_type": mt, "file_data": getStr(audio, "data")}, len(out)+1)
-				if err != nil {
-					return nil, err
-				}
-				if err := appendUpload(file); err != nil {
-					return nil, err
-				}
-				continue
-			case "file", "input_file":
-				if len(out) >= maxAttachmentFiles {
-					return nil, fmt.Errorf("at most %d attachments per request", maxAttachmentFiles)
-				}
-				file, err := materializeDocument(cm, len(out)+1)
-				if err != nil {
-					return nil, err
-				}
-				if err := appendUpload(file); err != nil {
-					return nil, err
-				}
+			switch typ {
+			case "input_audio", "file", "input_file":
+				out = append(out, inputAttachment{msg: i, part: cm, typ: typ})
 				continue
 			case "image_url":
 				if iu, ok := cm["image_url"].(map[string]interface{}); ok {
@@ -107,10 +99,9 @@ func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendin
 				}
 			case "input_image":
 				src = firstNonEmpty(getStr(cm, "image_url"), getStr(cm, "url"), getStr(cm, "data"))
-				// file_id 指向 OpenAI 文件接口里存的文件，我们没有那个接口、取不到字节。
-				// 跳过的话模型看不到图、客户端也不知道，所以明确报错（input_file 同理）。
 				if strings.TrimSpace(src) == "" && getStr(cm, "file_id") != "" {
-					return nil, fmt.Errorf("image %d: file_id is unsupported; supply image_url as a data URL or an http(s) URL", len(out)+1)
+					out = append(out, inputAttachment{msg: i, part: cm, typ: typ})
+					continue
 				}
 			case "video_url":
 				if vu, ok := cm["video_url"].(map[string]interface{}); ok {
@@ -126,19 +117,36 @@ func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendin
 			if strings.TrimSpace(src) == "" {
 				continue
 			}
-			if len(out) >= maxAttachmentFiles {
-				return nil, fmt.Errorf("at most %d attachments per request", maxAttachmentFiles)
-			}
-			img, err := materializeImage(src, proxyURL, len(out)+1)
-			if err != nil {
-				return nil, err
-			}
-			if err := appendUpload(img); err != nil {
-				return nil, err
-			}
+			out = append(out, inputAttachment{msg: i, part: cm, typ: typ, src: src})
 		}
 	}
-	return out, nil
+	return out
+}
+
+// loadInputAttachment 把一段附件解码（http(s) 图片会下载）成待上传的字节。
+// idx 从 1 数，用在报错和默认文件名里。
+func loadInputAttachment(a inputAttachment, proxyURL string, idx int) (pendingUpload, error) {
+	switch a.typ {
+	case "input_audio":
+		audio, ok := a.part["input_audio"].(map[string]interface{})
+		if !ok {
+			return pendingUpload{}, fmt.Errorf("audio %d: expected input_audio object", idx)
+		}
+		format := strings.ToLower(getStr(audio, "format"))
+		mt := map[string]string{"wav": "audio/wav", "mp3": "audio/mpeg"}[format]
+		if mt == "" {
+			return pendingUpload{}, fmt.Errorf("audio %d: input_audio format must be wav or mp3", idx)
+		}
+		return materializeDocument(map[string]interface{}{"type": "input_file", "filename": fmt.Sprintf("audio%d.%s", idx, format), "mime_type": mt, "file_data": getStr(audio, "data")}, idx)
+	case "file", "input_file":
+		return materializeDocument(a.part, idx)
+	}
+	if a.fileIDOnly() {
+		// file_id 指向 OpenAI 文件接口里存的文件，我们没有那个接口、取不到字节。
+		// 跳过的话模型看不到图、客户端也不知道，所以明确报错（input_file 同理）。
+		return pendingUpload{}, fmt.Errorf("image %d: file_id is unsupported; supply image_url as a data URL or an http(s) URL", idx)
+	}
+	return materializeImage(a.src, proxyURL, idx)
 }
 
 func firstNonEmpty(vals ...string) string {
