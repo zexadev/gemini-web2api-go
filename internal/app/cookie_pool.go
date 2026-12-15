@@ -661,9 +661,7 @@ func checkAccountCookie(a CookieAccount) CookieCheck {
 	took := time.Since(t0).Milliseconds()
 	if err != nil {
 		// 断网、被拦这类不是 cookie 的错，不动健康度（也不算成功）
-		if xsrfErrBlamesCookie(err) {
-			markAccountResult(a.ID, false, err.Error())
-		}
+		markXSRFFailure(a.ID, err)
 		return CookieCheck{Detail: explainCookieFailure(err), ProxyName: name, TookMs: took}
 	}
 	markAccountResult(a.ID, true, "")
@@ -791,6 +789,14 @@ func updateAccountCookie(id int64, cookie string) {
 		}
 	}
 	_, _ = getDB().Exec(`UPDATE accounts SET cookie=? WHERE id=?`, cookie, id)
+}
+
+// markXSRFFailure 记一次取 XSRF（抓 /app）失败：是 cookie 的错才累加失败计数，
+// 断网、出口被拦不记（见 xsrfErrBlamesCookie）。
+func markXSRFFailure(id int64, err error) {
+	if xsrfErrBlamesCookie(err) {
+		markAccountResult(id, false, err.Error())
+	}
 }
 
 // xsrfErrBlamesCookie 判断取 XSRF（抓 /app）失败是不是 cookie 的错。

@@ -273,9 +273,7 @@ func convXSRF(conv *convState, proxyURL string) (string, error) {
 			}
 		}
 	}
-	if xsrfErrBlamesCookie(err) {
-		markCookieByStatus(conv.accountID, 401, err.Error())
-	}
+	markXSRFFailure(conv.accountID, err)
 	logf("[conv] 账号 #%d 不可用：%v", conv.accountID, err)
 	return "", &convAccountUnusableError{AccountID: conv.accountID, Err: err}
 }
