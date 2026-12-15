@@ -136,6 +136,11 @@ func filterDownloadCookies(cookie string) string {
 // which is needed to continue the conversation again.
 func fetchMediaArtifacts(tool int, raw, cid, rid, cookie, sapisid, xsrf, proxyURL, defaultMime string, authuser int) ([]MediaArtifact, string, error) {
 	if tool == toolImage {
+		// 上游把这次请求转成了异步动图：成品不在生成响应里，要轮询会话历史。
+		if gifJobQueued(raw) {
+			arts, err := fetchGIFArtifacts(cid, rid, cookie, sapisid, xsrf, proxyURL, authuser)
+			return arts, "", err
+		}
 		// 放大（#62）失败一律退回原来的下载，不重新生成。
 		if rtCfg().ImageUpscale && xsrf != "" {
 			arts, err := fetchUpscaledImages(raw, cid, rid, cookie, sapisid, xsrf, proxyURL, defaultMime, authuser)
@@ -323,6 +328,82 @@ func fetchImageArtifacts(raw, cid, cookie, sapisid, xsrf, proxyURL, defaultMime 
 		}
 	}
 	return arts, nil
+}
+
+
+// 动图（GIF，2026-12-15 借来的 Ultra 号实测）：生图请求（inner[49]=14）里说「做个动图 / GIF」时，
+// 上游不出静态图，改走视频那条异步链路。生成响应只有一个受理帧
+// {"7":["正在生成GIF，这可能需要几分钟时间…",["video_generation",…]]}，没有正文；成品要轮询
+// hNvQHb，等这一轮出现 generated_animated_image 占位链，GIF 本身在同一轮的
+// lh3.googleusercontent.com/gg/ 链上（640×360、60-75 帧、4-5 MB），提交后 30-40 秒出来。
+// 同一轮里还有 contribution.usercontent 的 thought_signature .pb 链，不是产物，这里只认 lh3。
+const gifPlaceholder = "googleusercontent.com/generated_animated_image/"
+
+var (
+	gifPollInterval = 5 * time.Second
+	gifMaxPolls     = 36 // 约 3 分钟
+	// 测试替身用。
+	pollHistoryFn   = pollHistoryRaw
+	downloadBytesFn = downloadBytes
+)
+
+// gifJobQueued 判断生图请求被上游转成了异步动图任务：没开始出静态图（没有
+// image_generation_content 占位链），却回了 video_generation 受理帧。
+func gifJobQueued(raw string) bool {
+	return !imageGenStarted(raw) && strings.Contains(raw, "video_generation")
+}
+
+// isGIF 按文件头判断是不是 GIF。
+func isGIF(b []byte) bool {
+	return len(b) >= 6 && (string(b[:6]) == "GIF89a" || string(b[:6]) == "GIF87a")
+}
+
+// fetchGIFArtifacts 轮询 hNvQHb 取回这一轮（rid）生成的动图。只收文件头是 GIF 的字节：
+// 同一轮的 lh3 链换个尺寸参数会回 webp 预览，那不是客户端要的东西。
+func fetchGIFArtifacts(cid, rid, cookie, sapisid, xsrf, proxyURL string, authuser int) ([]MediaArtifact, error) {
+	if cid == "" {
+		return nil, fmt.Errorf("没拿到会话 id，无法定位动图")
+	}
+	for i := 0; i < gifMaxPolls; i++ {
+		time.Sleep(gifPollInterval)
+		body, err := pollHistoryFn(cid, cookie, sapisid, xsrf, proxyURL, authuser)
+		if err != nil {
+			continue
+		}
+		if rid != "" {
+			scoped, ok := historyTurn(body, rid)
+			if !ok {
+				continue
+			}
+			body = scoped
+		}
+		if !strings.Contains(body, gifPlaceholder) {
+			// 判据照搬视频（见 fetchDownloadArtifacts），动图上还没见过这两种情况。
+			if strings.Contains(body, "out of video generation quota") || strings.Contains(body, "as soon as your limit resets") {
+				return nil, &videoQuotaError{}
+			}
+			if reply, ok := turnReplyText(body); ok && !strings.Contains(body, "video_generation") {
+				return nil, fmt.Errorf("Gemini 没有生成动图：%q", truncate(reply, 200))
+			}
+			continue
+		}
+		var arts []MediaArtifact
+		for _, u := range collectImageURLs(body) {
+			_, data, err := downloadBytesFn(imageFullResURL(u), cookie, proxyURL, "image/gif", authuser)
+			if err != nil {
+				return arts, err
+			}
+			if isGIF(data) && !artifactSeen(arts, data) {
+				arts = append(arts, MediaArtifact{Mime: "image/gif", Data: data})
+			}
+		}
+		if len(arts) == 0 {
+			return nil, fmt.Errorf("动图已生成，但这一轮里没有能下载的 GIF")
+		}
+		return arts, nil
+	}
+	return nil, fmt.Errorf("hNvQHb 里约 %d 秒没等到动图（开着临时对话时会话历史是空壳，取不回）",
+		int(gifPollInterval.Seconds())*gifMaxPolls)
 }
 
 // imageFullResURL 给图片 CDN 链加尺寸参数取原图。plain gg-dl 默认下来是 ~500px 的缩略图

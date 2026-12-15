@@ -1093,7 +1093,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		// says "empty" — but the job is already queued upstream. Retrying here generates
 		// one extra video per attempt (burning daily quota). Once a conversation id
 		// exists, treat it as accepted and let fetchMediaArtifacts poll hNvQHb.
-		if !hasContentFrame(string(raw)) && !videoAccepted(mc.Tool, string(raw)) {
+		if !hasContentFrame(string(raw)) && !videoAccepted(mc.Tool, string(raw)) && !gifAccepted(mc.Tool, string(raw)) {
 			if hasBardError(string(raw), 1061) {
 				lastErr = errAccountNoGemini
 				logf("账号 #%d 回 1061（Gemini 对这个号不可用），不重试", cookieID)
@@ -1146,7 +1146,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		// 媒体模型：生成的产物字节不在这条响应里，要用同一套 cookie / 出口再走一遍
 		// hNvQHb + 下载 host 取回。取不到就记 MediaErr，让上层报错而不是返回半成品。
 		// 生图被拒时没有图可取，跳过取回（否则白轮询 hNvQHb 十几秒），由 mediaReply 返回正文。
-		if (mc.Tool == toolImage && imageGenStarted(string(raw))) || mc.Tool == toolMusic || mc.Tool == toolVideo {
+		if (mc.Tool == toolImage && (imageGenStarted(string(raw)) || gifJobQueued(string(raw)))) || mc.Tool == toolMusic || mc.Tool == toolVideo {
 			mime := "image/png"
 			switch mc.Tool {
 			case toolMusic:
@@ -1642,6 +1642,13 @@ func hasFailureReply(raw string) bool {
 // queued upstream (a conversation was created), even without a text content frame.
 func videoAccepted(tool int, raw string) bool {
 	return tool == toolVideo && extractConversationID(raw) != ""
+}
+
+// gifAccepted：生图请求被上游转成异步动图时（见 gifJobQueued），响应同样只有受理帧、没有正文。
+// 当成空响应重试会再排一个动图（2026-12-15 实测重试 3 次，账号里多出 3 条会话、各出一个 GIF），所以跟视频一样放行，
+// 由 fetchMediaArtifacts 去轮询成品。
+func gifAccepted(tool int, raw string) bool {
+	return tool == toolImage && gifJobQueued(raw) && extractConversationID(raw) != ""
 }
 
 // hasContentFrame 判断响应里到底有没有内容帧。
