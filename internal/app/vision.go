@@ -107,6 +107,11 @@ func collectImages(messages []map[string]interface{}, proxyURL string) ([]pendin
 				}
 			case "input_image":
 				src = firstNonEmpty(getStr(cm, "image_url"), getStr(cm, "url"), getStr(cm, "data"))
+				// file_id 指向 OpenAI 文件接口里存的文件，我们没有那个接口、取不到字节。
+				// 跳过的话模型看不到图、客户端也不知道，所以明确报错（input_file 同理）。
+				if strings.TrimSpace(src) == "" && getStr(cm, "file_id") != "" {
+					return nil, fmt.Errorf("image %d: file_id is unsupported; supply image_url as a data URL or an http(s) URL", len(out)+1)
+				}
 			case "video_url":
 				if vu, ok := cm["video_url"].(map[string]interface{}); ok {
 					src = getStr(vu, "url")

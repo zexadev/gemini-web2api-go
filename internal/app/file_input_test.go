@@ -185,3 +185,21 @@ func TestReadAPIBodyLimit(t *testing.T) {
 		t.Fatalf("正常请求体读错: %q %v", body, err)
 	}
 }
+
+// #129：input_image 只给 file_id（OpenAI 文件接口里的文件）时我们取不到字节，
+// 要报错，不能静默跳过；同时给了 image_url 的照常按 image_url 收。
+func TestInputImageFileIDRejected(t *testing.T) {
+	only := []map[string]interface{}{{"role": "user", "content": []interface{}{
+		map[string]interface{}{"type": "input_text", "text": "what is this"},
+		map[string]interface{}{"type": "input_image", "file_id": "file-abc"},
+	}}}
+	if files, err := collectImages(only, ""); err == nil || !strings.Contains(err.Error(), "file_id") {
+		t.Fatalf("file_id image silently accepted: files=%d err=%v", len(files), err)
+	}
+	both := []map[string]interface{}{{"role": "user", "content": []interface{}{
+		map[string]interface{}{"type": "input_image", "file_id": "file-abc", "image_url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(tinyPNG)},
+	}}}
+	if files, err := collectImages(both, ""); err != nil || len(files) != 1 {
+		t.Fatalf("image_url beside file_id rejected: files=%d err=%v", len(files), err)
+	}
+}
