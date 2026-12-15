@@ -183,3 +183,57 @@ func TestGetUploadTokensSingleflightDedup(t *testing.T) {
 		}
 	}
 }
+
+// 三个请求等同一次 /app 抓取、抓取失败：每个请求都拿到错误（各自换号），但失败只记一次。
+// 旧实现记了 3 次，连续 3 次就自动停用，一次偶发失败直接把号停掉。
+func TestXSRFFlightFailureCountedOnce(t *testing.T) {
+	old := fetchAppTokensFn
+	t.Cleanup(func() { fetchAppTokensFn = old })
+	const ck = "SAPISID=sf-fail-test; SID=1"
+	id, err := accountAdd("sf-fail", ck, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = accountDelete(id) })
+	invalidateXSRF(ck)
+	t.Cleanup(func() { invalidateXSRF(ck) })
+
+	var calls atomic.Int32
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	fetchAppTokensFn = func(string, int, string) (xsrfEntry, error) {
+		if calls.Add(1) == 1 {
+			started <- struct{}{}
+		}
+		<-release
+		return xsrfEntry{}, errMissingXSRFToken
+	}
+	const n = 3
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if _, errs[idx] = getXSRF(ck, 0, ""); errs[idx] != nil {
+				markXSRFFailure(id, errs[idx])
+			}
+		}(i)
+	}
+	<-started
+	time.Sleep(15 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if c := calls.Load(); c != 1 {
+		t.Fatalf("fetchAppTokensFn called %d times, want 1", c)
+	}
+	for i, err := range errs {
+		if !errors.Is(err, errMissingXSRFToken) || !xsrfErrBlamesCookie(err) {
+			t.Fatalf("goroutine %d: err=%v, want the shared cookie error", i, err)
+		}
+	}
+	if a := accountByID(id); a.FailCount != 1 || a.Status != "enabled" {
+		t.Fatalf("fail_count=%d status=%s, want 1 / enabled", a.FailCount, a.Status)
+	}
+}

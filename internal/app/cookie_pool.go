@@ -799,6 +799,10 @@ func updateAccountCookie(id int64, cookie string) {
 // 断网、出口被拦不记（见 xsrfErrBlamesCookie）；跳登录页但会话刚证明过还活着的
 // 也不记（见 loginRedirectWhileAlive）。
 func markXSRFFailure(id int64, err error) {
+	var shared *sharedXSRFError
+	if errors.As(err, &shared) {
+		return // 同一次抓取的失败由去抓的那个请求记，见 sharedXSRFError
+	}
 	if loginRedirectWhileAlive(id, err) {
 		logf("[cookie] 账号 #%d 抓 /app 跳到登录页，但 %s 内哨兵刚换发过 1PSIDTS，会话还活着，不计失败",
 			id, sessionAliveWindow)

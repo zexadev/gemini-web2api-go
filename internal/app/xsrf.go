@@ -113,13 +113,24 @@ func invalidateXSRF(cookie string) {
 	xsrfMu.Unlock()
 }
 
+// sharedXSRFError 包住「等别的请求那次 /app 抓取」拿到的错误。只有真去抓的那个请求
+// 记失败（markXSRFFailure 见到它就跳过）：一次抓取只是一次观察，N 个请求一起等它，
+// 失败了不能记 N 次——连续 3 次就自动停用，一次偶发失败会直接把号停掉。
+type sharedXSRFError struct{ err error }
+
+func (e *sharedXSRFError) Error() string { return e.err.Error() }
+func (e *sharedXSRFError) Unwrap() error { return e.err }
+
 // doXSRFFlight 合并同一 key 在冷缓存上的并发 /app 抓取，避免多请求或并发附件上传重复打页面。
 func doXSRFFlight(flightKey string, fn func() (xsrfEntry, error)) (xsrfEntry, error) {
 	xsrfMu.Lock()
 	if f, ok := xsrfFlights[flightKey]; ok {
 		xsrfMu.Unlock()
 		<-f.done
-		return f.e, f.err
+		if f.err != nil {
+			return f.e, &sharedXSRFError{err: f.err}
+		}
+		return f.e, nil
 	}
 	f := &xsrfFlight{done: make(chan struct{})}
 	xsrfFlights[flightKey] = f
