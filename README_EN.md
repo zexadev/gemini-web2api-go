@@ -391,6 +391,7 @@ The same request parameters get different models anonymously and signed in; the 
 | `gemini-4-argon-thinking` | Carbon with extended thinking. **Currently answers at the normal tier**: the request parameter that keeps Carbon from hanging also disables the thinking tier, and the two can't be combined yet. **Needs a PAID/Ultra account cookie** |
 | `gemini-4-argon-thinking-medium` | Carbon at the Medium thinking tier (upstream Medium, no `reasoning_content`); **needs a PAID/Ultra account cookie** (the request carries the same parameter as above; whether Medium still takes effect is unverified) |
 | `gemini-image` | Image generation (Nano Banana); base64 output; **needs a cookie** |
+| `gemini-gif` | Animated GIF (640×360, async, ~30-60s); base64 output; **needs a cookie** (only tested on a paid account) |
 | `gemini-music` | Music (Lyria, ~30s); base64 output; **needs a cookie** |
 | `gemini-canvas` | Canvas: generates an interactive HTML document (returned inline as a ```html block); **needs a cookie** |
 | `gemini-video` | Video generation (async, tens of seconds to a few minutes); base64 MP4 output; **needs a Pro/paid account** (free accounts are refused by the upstream content policy) |
@@ -436,7 +437,7 @@ you do want to bill for it.
 
 Anonymous calls (no cookie) get 3.5 Flash-Lite (the default model goes through Auto and sometimes lands on 4 Hydrogen) plus Gemini's built-in web search. Login-only models are silently downgraded to 3.5 Flash-Lite anonymously, which is why they aren't exposed at all in that case.
 
-Attaching a cookie additionally unlocks **4 Hydrogen**, **the extended-thinking (`-thinking`) variants**, **image / video input**, **a longer context** (over-long conversations are sent as a text attachment, see below), and **image generation (`gemini-image`), music (`gemini-music`), canvas (`gemini-canvas`), video generation (`gemini-video`, needs a Pro account)**.
+Attaching a cookie additionally unlocks **4 Hydrogen**, **the extended-thinking (`-thinking`) variants**, **image / video input**, **a longer context** (over-long conversations are sent as a text attachment, see below), and **image generation (`gemini-image`), animated GIFs (`gemini-gif`), music (`gemini-music`), canvas (`gemini-canvas`), video generation (`gemini-video`, needs a Pro account)**.
 
 Deep research is still **not implemented** (a multi-step async flow). The panel's "actual model" column always shows which model the backend really used, so any downgrade is visible.
 
@@ -453,6 +454,8 @@ curl http://127.0.0.1:8083/v1/chat/completions \
 Not returning a URL is deliberate — Gemini's artifact links need the cookie to download, so a bare link would be dead on the client side; the server fetches the bytes and inlines them. The base64 is **not counted in `completion_tokens`** (a single image is millions of tokens; billing that downstream would be absurd), only the caption text is. Both need a cookie, so they don't appear in `/v1/models` without one. Params like `size` / `n` have no upstream knob and are ignored.
 
 **For bigger, sharper images**, turn on **Full-size image download** (`image_upscale`) on the admin panel's Settings page. Images are then fetched the way the web app's Download button does it: on **Ultra accounts** the image is upscaled 2× in each dimension (1376×768 → 2752×1536, about 3-4.5 MB); **other accounts** don't get the upscale, but they get the original file instead of the recompressed one (same size, about 0.8 MB vs about 0.2 MB by default). It costs one extra request per image and a several-times larger response. If it fails, the default image is returned; nothing is regenerated.
+
+**Animated GIFs**: `gemini-gif` returns a GIF (640×360, a few dozen frames, 1-5 MB). Use it like `gemini-image`: describe what to draw in the user message; attach an image to animate that image instead. It comes back as `![image](data:image/gif;base64,…)`. Generation is asynchronous upstream and takes 30-60 seconds. Only tested on a paid account; whether free accounts can generate GIFs is unverified. If a `gemini-image` prompt asks for a GIF, the upstream makes a GIF too and it is fetched the same way — except with temporary chat (`temporary_chat`) on, where it can't be fetched and the request fails right away; use `gemini-gif` for GIFs.
 
 **By default, multi-turn context is sent by flattening `messages` into a single prompt** (turn on server-side multi-turn, `multi_turn`, in Settings and a recognised continuation sends only new messages while the history stays server-side; see [Configuration](#configuration)). The cost of flattening is that every turn resends the whole history, which runs into the single-request length wall: about **130,000 UTF-8 bytes**. Past that the upstream **silently truncates from the tail without an error** — and since the newest message sits at the end, what gets eaten is exactly what you just asked, which reads as "the model suddenly got dumb".
 
@@ -543,7 +546,7 @@ Attaching a Google account cookie makes requests run as a signed-in session. Wha
 
 > Signed-in requests must carry an extra XSRF token. The project fetches it from the Gemini page automatically, caches it per cookie and re-fetches on expiry — nothing to configure. (Missing it makes **every** request fail with 400 while anonymous traffic keeps working — an earlier version hit exactly that.)
 
-A signed-in session unlocks 4 Hydrogen + reasoning chain, image/video input, **image generation (`gemini-image`) / music (`gemini-music`)** (see "Image & music" above), **canvas (`gemini-canvas`)** — an interactive HTML document returned inline — and **video generation (`gemini-video`, needs a Pro account)**. Deep research also needs a signed-in session but **is not implemented here yet**.
+A signed-in session unlocks 4 Hydrogen + reasoning chain, image/video input, **image generation (`gemini-image`) / animated GIFs (`gemini-gif`) / music (`gemini-music`)** (see "Image & music" above), **canvas (`gemini-canvas`)** — an interactive HTML document returned inline — and **video generation (`gemini-video`, needs a Pro account)**. Deep research also needs a signed-in session but **is not implemented here yet**.
 
 1. Sign in to [gemini.google.com](https://gemini.google.com)
 2. Recommended: copy the whole string. DevTools (F12) → Network → any request to `gemini.google.com` → right-click "Copy as cURL", and take the full `Cookie:` line. You can also copy items one by one from Application → Cookies → `https://gemini.google.com`
@@ -723,7 +726,7 @@ docker-compose.yml         single container, pulls the ghcr image by default, sq
 ## Limitations
 
 - **Per-IP ceiling**: when sending in bursts, measured at **80-180 requests** before the sorry-page redirect (connection reuse buys about 60%: at concurrency 10, a reused pool reached 172/177 versus 106/109 for a fresh connection per request). But **a steady pace barely reaches the ceiling at all** — 10 requests/minute on a static IP ran 800 requests without a block. `per_ip_rph=80` sits at the bottom of the burst range → use the proxy pool to scale, or pace yourself and raise the limit
-- **Signed-in features**: image generation (`gemini-image`), music (`gemini-music`), canvas (`gemini-canvas`) and video generation (`gemini-video`, Pro accounts only — free accounts are refused by the content policy) are implemented; deep research is not (a multi-step async flow)
+- **Signed-in features**: image generation (`gemini-image`), animated GIFs (`gemini-gif`), music (`gemini-music`), canvas (`gemini-canvas`) and video generation (`gemini-video`, Pro accounts only — free accounts are refused by the content policy) are implemented; deep research is not (a multi-step async flow)
 - **Function calling**: prompt-level, the model doesn't always answer in the expected format (a real protocol layer isn't available to us)
 - **Multimodal**: image/video input needs a cookie. Image, music, canvas and video generation work with a cookie; video generation additionally needs a Pro/paid account
 - **Long context hits two walls**: ~130,000 bytes for the request body and ~160,000 bytes for attachments (the latter is the **total** amount of content the model can see — splitting it across several attachments does not raise the budget). A cookie only takes the usable length from 130K to ~160K; genuinely long conversations still have to be compacted by the client
