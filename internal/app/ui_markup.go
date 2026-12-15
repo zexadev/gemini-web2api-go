@@ -26,6 +26,11 @@ import (
 //
 // 只认行首的已知标签、跳过代码围栏里的内容：用户让模型写 HTML/JSX 时别误伤。
 
+// uiFrameData 是同一帧里正文之外的组件数据，渲染组件时按占位 id 取。
+type uiFrameData struct {
+	videos [][]uiVideo // 视频轮播，下标对应 youtube_video_N 的 N
+}
+
 // uiVideo 是视频轮播里的一条。
 type uiVideo struct {
 	Title, URL, Channel string
@@ -93,7 +98,7 @@ func jsonIndex(v interface{}, i int) interface{} {
 //
 // final=false 用于流式：没闭合的组件、以及末尾一行可能是组件开头的半截，都从那里截断不输出，
 // 等后续帧补全再渲染。这样每次的输出都是最终输出的前缀，deltaTracker 的前缀 diff 照常成立。
-func renderUIMarkup(text string, videos [][]uiVideo, final bool) string {
+func renderUIMarkup(text string, data uiFrameData, final bool) string {
 	if !strings.Contains(text, "<") {
 		return text
 	}
@@ -147,7 +152,7 @@ func renderUIMarkup(text string, videos [][]uiVideo, final bool) string {
 			i = end
 			continue
 		}
-		rendered := renderUIBlock(name, uiAttrs(trimmed), body, videos)
+		rendered := renderUIBlock(name, uiAttrs(trimmed), body, data)
 		if rendered == "" {
 			// 整块丢弃时顺带吞掉后面一个空行，免得留下连续空行
 			if end+1 < len(lines) && strings.TrimSpace(lines[end+1]) == "" && len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
@@ -256,12 +261,12 @@ func uiChildItems(body []string, child string) []uiChild {
 	return items
 }
 
-func renderUIBlock(name string, attrs map[string]string, body []string, videos [][]uiVideo) string {
+func renderUIBlock(name string, attrs map[string]string, body []string, data uiFrameData) string {
 	switch name {
 	case "Sequence", "Steps":
 		return renderUISequence(body)
 	case "Carousel":
-		return renderUICarousel(body, videos)
+		return renderUICarousel(body, data.videos)
 	case "ElicitationsGroup":
 		var b strings.Builder
 		b.WriteString(attrs["message"])
@@ -410,12 +415,12 @@ func dedent(lines []string) string {
 // renderedTextsInLine 是 textsInLine 加组件渲染、去生图占位链。视频数据只在正文里有轮播时才去解析。
 func renderedTextsInLine(line string, final bool) []string {
 	ts := textsInLine(line)
-	var videos [][]uiVideo
+	var data uiFrameData
 	for i, t := range ts {
-		if videos == nil && strings.Contains(t, "<Carousel") {
-			videos = videosInLine(line)
+		if data.videos == nil && strings.Contains(t, "<Carousel") {
+			data.videos = videosInLine(line)
 		}
-		ts[i] = stripImagePlaceholders(renderUIMarkup(t, videos, final), final)
+		ts[i] = stripImagePlaceholders(renderUIMarkup(t, data, final), final)
 	}
 	return ts
 }

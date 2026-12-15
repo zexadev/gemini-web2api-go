@@ -66,7 +66,7 @@ var uiSampleVideos = [][]uiVideo{{
 }}
 
 func TestRenderUIMarkup(t *testing.T) {
-	if got := renderUIMarkup(uiSample, uiSampleVideos, true); got != uiWant {
+	if got := renderUIMarkup(uiSample, uiFrameData{videos: uiSampleVideos}, true); got != uiWant {
 		t.Fatalf("渲染结果不对:\n%s", got)
 	}
 }
@@ -74,9 +74,9 @@ func TestRenderUIMarkup(t *testing.T) {
 // 流式逐字喂进去，每一步的输出都必须是最终输出的前缀（deltaTracker 才能正确 diff），
 // 且最后一步等于最终输出。
 func TestRenderUIMarkupStreamingPrefix(t *testing.T) {
-	final := renderUIMarkup(uiSample, uiSampleVideos, true)
+	final := renderUIMarkup(uiSample, uiFrameData{videos: uiSampleVideos}, true)
 	for i := 1; i <= len(uiSample); i++ {
-		got := renderUIMarkup(uiSample[:i], uiSampleVideos, false)
+		got := renderUIMarkup(uiSample[:i], uiFrameData{videos: uiSampleVideos}, false)
 		if !strings.HasPrefix(final, got) {
 			t.Fatalf("前 %d 字节的输出不是最终输出的前缀:\n%q", i, got)
 		}
@@ -84,7 +84,7 @@ func TestRenderUIMarkupStreamingPrefix(t *testing.T) {
 			t.Fatalf("前 %d 字节的输出漏出了标签:\n%q", i, got)
 		}
 	}
-	if got := renderUIMarkup(uiSample, uiSampleVideos, false); got != final {
+	if got := renderUIMarkup(uiSample, uiFrameData{videos: uiSampleVideos}, false); got != final {
 		t.Fatalf("完整输入的流式输出跟最终输出不一致:\n%q", got)
 	}
 }
@@ -92,7 +92,7 @@ func TestRenderUIMarkupStreamingPrefix(t *testing.T) {
 // 代码围栏里的标签、未知标签、不在行首的标签都不动。
 func TestRenderUIMarkupLeavesOtherTagsAlone(t *testing.T) {
 	in := "Here is JSX:\n```jsx\n<Carousel>\n  <Video src=\"a.mp4\"/>\n</Carousel>\n```\n<MyWidget title=\"x\"/>\ntext <FollowUp label=\"a\"/>"
-	if got := renderUIMarkup(in, nil, true); got != in {
+	if got := renderUIMarkup(in, uiFrameData{}, true); got != in {
 		t.Fatalf("不该改动:\n%s", got)
 	}
 }
@@ -100,14 +100,14 @@ func TestRenderUIMarkupLeavesOtherTagsAlone(t *testing.T) {
 // 结构残缺的块（上游中途重启生成会把半截标签和新回答混在一起）原样保留，不吞掉中间的正文。
 func TestRenderUIMarkupMalformedKept(t *testing.T) {
 	in := "<Carousel>\n  <Video component_placeholder_id=\"youtube_video_0\" query=\"half\nNew answer starts here.\n</Carousel>"
-	if got := renderUIMarkup(in, nil, true); got != in {
+	if got := renderUIMarkup(in, uiFrameData{}, true); got != in {
 		t.Fatalf("残缺块应原样保留:\n%s", got)
 	}
 	unclosed := "a\n<Sequence>\n  <Step title=\"x\">\n    body"
-	if got := renderUIMarkup(unclosed, nil, true); got != unclosed {
+	if got := renderUIMarkup(unclosed, uiFrameData{}, true); got != unclosed {
 		t.Fatalf("没闭合的块应原样保留:\n%s", got)
 	}
-	if got := renderUIMarkup(unclosed, nil, false); got != "a" {
+	if got := renderUIMarkup(unclosed, uiFrameData{}, false); got != "a" {
 		t.Fatalf("流式下没闭合的块应扣住:\n%q", got)
 	}
 }
@@ -115,7 +115,7 @@ func TestRenderUIMarkupMalformedKept(t *testing.T) {
 // 视频对不上数据时整块丢掉，不留空行堆。
 func TestRenderUIMarkupCarouselWithoutVideos(t *testing.T) {
 	in := "before\n\n<Carousel>\n  <Video component_placeholder_id=\"youtube_video_0\"/>\n</Carousel>\n\nafter"
-	if got := renderUIMarkup(in, nil, true); got != "before\n\nafter" {
+	if got := renderUIMarkup(in, uiFrameData{}, true); got != "before\n\nafter" {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -165,7 +165,7 @@ func TestStripImagePlaceholders(t *testing.T) {
 func TestRenderUIMarkupSteps(t *testing.T) {
 	in := "Intro.\n\n<Steps>\n  <Step subtitle=\"1 min\" title=\"Open the panel\">\n    Click **Extensions**.\n  </Step>\n  <Step title=\"Install\">\n    Press install.\n  </Step>\n</Steps>"
 	seq := strings.ReplaceAll(strings.ReplaceAll(in, "<Steps>", "<Sequence>"), "</Steps>", "</Sequence>")
-	got, want := renderUIMarkup(in, nil, true), renderUIMarkup(seq, nil, true)
+	got, want := renderUIMarkup(in, uiFrameData{}, true), renderUIMarkup(seq, uiFrameData{}, true)
 	if got != want || strings.Contains(got, "<Step") {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}
@@ -188,14 +188,14 @@ func TestRenderUIMarkupTimeline(t *testing.T) {
 		"- **Spring Term Break**\n  *7 – 16 March 2027*\n\n" +
 		"  Ten-day break between Term 2 and Term 3.\n\n" +
 		"- **Last day & prizegiving**\n\nAfter."
-	if got := renderUIMarkup(in, nil, true); got != want {
+	if got := renderUIMarkup(in, uiFrameData{}, true); got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 
 	// 流式：每一步都是最终输出的前缀，不漏标签
-	final := renderUIMarkup(in, nil, true)
+	final := renderUIMarkup(in, uiFrameData{}, true)
 	for i := 1; i <= len(in); i++ {
-		got := renderUIMarkup(in[:i], nil, false)
+		got := renderUIMarkup(in[:i], uiFrameData{}, false)
 		if !strings.HasPrefix(final, got) || strings.Contains(got, "<Timeline") {
 			t.Fatalf("前 %d 字节: %q", i, got)
 		}
@@ -203,7 +203,7 @@ func TestRenderUIMarkupTimeline(t *testing.T) {
 
 	// 结构不对（事件之外夹了正文）原样保留
 	bad := "<Timeline>\n<TimelineEvent title=\"a\" time=\"b\">\nx\n</TimelineEvent>\nstray text\n</Timeline>"
-	if got := renderUIMarkup(bad, nil, true); got != bad {
+	if got := renderUIMarkup(bad, uiFrameData{}, true); got != bad {
 		t.Fatalf("残缺块应原样保留: %q", got)
 	}
 }
