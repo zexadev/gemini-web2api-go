@@ -351,8 +351,11 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 	if tw != thinkingNormal {
 		inner[96] = 1
 	}
-	applyNoHangSlots(inner, mc.Mode, conv.isLogin,
-		conv.isLogin && paidAccount(conv.cookie, conv.sapisid, xsrf, proxyURL, conv.authuser), tw)
+	tier := 0
+	if conv.isLogin {
+		tier = accountTier(conv.cookie, conv.sapisid, xsrf, proxyURL, conv.authuser)
+	}
+	applyNoHangSlots(inner, mc.Mode, conv.isLogin, tier, tw)
 
 	innerJSON, _ := json.Marshal(inner)
 	outerJSON, _ := json.Marshal([]interface{}{nil, string(innerJSON)})

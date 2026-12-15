@@ -249,8 +249,10 @@ func applyMode8Slots(inner []interface{}) {
 }
 
 // applyNoHangSlots 给付费号容易挂起的 mode 补槽。signedIn 为真表示这次带登录 cookie，
-// paid 为真表示查到这个号是付费档（jSf9Qc 档位 > 1，见 tier.go），tw 是思考档（header 下标 15）。
-func applyNoHangSlots(inner []interface{}, mode int, signedIn, paid bool, tw int) {
+// tier 是 jSf9Qc 查到的档位（> 1 付费、tierWorkspace 是 Workspace 号、0 查不到，见 tier.go），
+// tw 是思考档（header 下标 15）。
+func applyNoHangSlots(inner []interface{}, mode int, signedIn bool, tier int, tw int) {
+	paid := tier > 1
 	if mode == 8 {
 		applyMode8Slots(inner)
 	}
@@ -269,6 +271,14 @@ func applyNoHangSlots(inner []interface{}, mode int, signedIn, paid bool, tw int
 	// 所以不用查档位。只在登录态发：匿名带 49=40 会 0.2 秒回空响应。
 	if mode == 3 && signedIn {
 		inner[49] = 40
+	}
+	// Workspace 号（#146）例外：带 49=40 请求 Neon / Carbon，上游 0.2 秒回 1061「Gemini isn't
+	// available for your account」，提报人 3 个号 100% 出现。同号对照：49=0 时 Neon、Neon High、
+	// Carbon 都正常（8-15 秒），完全不填 49 的 Carbon 挂起；浏览器的 Carbon 请求发的也是 49=0。
+	// Hydrogen 不受影响（Workspace 不算付费号，本来就不补）。mode 8 其余槽照旧，91=1、98=1 跟
+	// 浏览器一致。我们手上没有 Workspace 号，这条按提报人的对照数据改。
+	if signedIn && tier == tierWorkspace && (mode == 3 || mode == 8) {
+		inner[49] = 0
 	}
 }
 
@@ -865,8 +875,11 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	if tw != thinkingNormal {
 		inner[96] = 1
 	}
-	applyNoHangSlots(inner, mc.Mode, cookieStr != "",
-		cookieStr != "" && paidAccount(cookieStr, sapisid, xsrfToken, proxyURL, authUser), tw)
+	tier := 0
+	if cookieStr != "" {
+		tier = accountTier(cookieStr, sapisid, xsrfToken, proxyURL, authUser)
+	}
+	applyNoHangSlots(inner, mc.Mode, cookieStr != "", tier, tw)
 	// 媒体工具开关。填了服务端就换后端模型出图/出乐（响应里带产物引用，字节要另取）。
 	if mc.Tool > 0 {
 		inner[49] = mc.Tool
