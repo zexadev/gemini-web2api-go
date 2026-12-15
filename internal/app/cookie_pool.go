@@ -627,6 +627,61 @@ func autoDisableIfDead(id int64) {
 	}
 }
 
+// checkDead 记最近一次检测明确判为失效的号（id → 结论），给「删除已失效」当候选依据。
+// 只在内存里，重启就清空；检测通过时清掉。断网、拿不到出口这类「检测不了」不改它。
+var (
+	checkDeadMu sync.Mutex
+	checkDead   = map[int64]string{}
+)
+
+func recordCheckDead(id int64, detail string) {
+	checkDeadMu.Lock()
+	checkDead[id] = detail
+	checkDeadMu.Unlock()
+}
+
+func clearCheckDead(id int64) {
+	checkDeadMu.Lock()
+	delete(checkDead, id)
+	checkDeadMu.Unlock()
+}
+
+// deadCandidate 是「删除已失效」的一个候选号。
+type deadCandidate struct {
+	ID     int64  `json:"id"`
+	Label  string `json:"label"`
+	Reason string `json:"reason"`
+}
+
+// deadAccountCandidates 列出可以当「已失效」删掉的号。删除不可恢复，只收确定死了的：
+//   - 自动停用的：停用状态且连续鉴权失败 >= maxCookieAuthFailures。用户手动停用的号
+//     失败次数不会到这个数（停用后没人用它），不会被当成候选。
+//   - 最近一次检测判为失效、之后没成功过的：fail_count 还 > 0（成功一次就清零）。
+//
+// 断网、被 /sorry 拦、只失败过一两次的号都不算。
+func deadAccountCandidates() []deadCandidate {
+	checkDeadMu.Lock()
+	checked := make(map[int64]string, len(checkDead))
+	for id, d := range checkDead {
+		checked[id] = d
+	}
+	checkDeadMu.Unlock()
+	var out []deadCandidate
+	for _, a := range accountList() {
+		var reason string
+		switch {
+		case a.Status != "enabled" && a.FailCount >= maxCookieAuthFailures:
+			reason = fmt.Sprintf("连续 %d 次鉴权失败，已自动停用：%s", a.FailCount, a.LastError)
+		case checked[a.ID] != "" && a.FailCount > 0:
+			reason = "检测结果：" + checked[a.ID]
+		default:
+			continue
+		}
+		out = append(out, deadCandidate{ID: a.ID, Label: accountDisplayName(&a), Reason: reason})
+	}
+	return out
+}
+
 // checkSlotWait 是检测账号时等出口并发槽位的上限。同一个出口同时最多 per_ip_concurrent
 // 个请求，满了 acquireSlot 直接报错不排队；一键检测是并行跑的，号一多必然撞上。检测
 // 不急，等一下比报「拿不到出口」有用。
@@ -692,9 +747,13 @@ func checkAccountCookie(a CookieAccount) CookieCheck {
 			detail = "页面跳到了登录页，但这个号刚换发过 1PSIDTS、会话还活着，这次不计失败，稍后再检测"
 		}
 		dead := xsrfErrBlamesCookie(err) && !loginRedirectWhileAlive(a.ID, err)
+		if dead {
+			recordCheckDead(a.ID, detail)
+		}
 		return CookieCheck{Dead: dead, Detail: detail, ProxyName: name, TookMs: took}
 	}
 	markAccountResult(a.ID, true, "")
+	clearCheckDead(a.ID)
 	detail := "登录态有效"
 	if extractSAPISID(a.Cookie) == "" {
 		detail += "，但缺 SAPISID（算不出授权头，部分接口会被当匿名）"

@@ -373,3 +373,49 @@ func handleAdminCookieCheckAll(w http.ResponseWriter, r *http.Request) {
 		"results": results, "valid": valid, "dead": dead, "unknown": len(results) - valid - dead,
 	})
 }
+
+// handleAdminCookieDead 是面板的「删除已失效」（#147）。
+//
+//	GET  列出候选（见 deadAccountCandidates），面板拿去让用户确认
+//	POST {"ids":[...]} 删除确认过的号：只删此刻仍是候选的，别的跳过。确认弹窗开着的
+//	     时候号可能刚恢复，或者有新号被停用，所以不能「把当前候选全删」。
+func handleAdminCookieDead(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		items := deadAccountCandidates()
+		if items == nil {
+			items = []deadCandidate{}
+		}
+		writeJSON(w, 200, map[string]interface{}{"items": items})
+	case http.MethodPost:
+		var req struct {
+			IDs []int64 `json:"ids"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "bad json: " + err.Error()})
+			return
+		}
+		eligible := map[int64]bool{}
+		for _, c := range deadAccountCandidates() {
+			eligible[c.ID] = true
+		}
+		deleted, skipped := []int64{}, []int64{}
+		for _, id := range req.IDs {
+			if !eligible[id] {
+				skipped = append(skipped, id)
+				continue
+			}
+			if err := accountDelete(id); err != nil {
+				writeJSON(w, 500, map[string]interface{}{"error": err.Error(), "deleted": deleted})
+				return
+			}
+			clearCheckDead(id)
+			delete(eligible, id)
+			deleted = append(deleted, id)
+		}
+		logf("[cookies] 删除已失效：删了 %v，跳过 %v", deleted, skipped)
+		writeJSON(w, 200, map[string]interface{}{"deleted": deleted, "skipped": skipped})
+	default:
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+	}
+}
