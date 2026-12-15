@@ -704,6 +704,8 @@ const pages = {
           <span class="controls">
             ${deadN > 0 ? '<span class="badge fail" style="margin-right:8px" title="' + t('这些号鉴权在失败，多半 cookie 过期了，建议用 Firefox 重新导出') + '">' + deadN + ' ' + t('疑似失效') + '</span>' : ''}
             <span class="badge ${data.enabled > 0 ? 'ok' : 'muted'}" style="margin-right:8px">${LANG === 'en' ? (data.enabled || 0) + ' active / ' + (data.total || 0) + ' total' : (data.enabled || 0) + ' 启用 / ' + (data.total || 0) + ' 共'}</span>
+            <button class="btn muted" style="margin-right:8px" onclick="checkAllCookieAccts(this)" title="对每个号抓一次 /app 看登录态，不发对话、不耗额度">一键检测</button>
+            <button class="btn muted" style="margin-right:8px" onclick="deleteDeadCookieAccts()" title="删除自动停用的号，和检测判为失效的号；删除前会列出来让你确认">删除已失效</button>
             <button class="btn" onclick="addCookieAcct()">+ 导入 Cookie</button>
           </span>
         </h2>
@@ -1273,6 +1275,78 @@ async function delProxy(id) {
   if (!ok) return;
   await api('api/proxies/' + id, { method: 'DELETE' });
   flash('已删除');
+  await refreshPage();
+}
+
+// 一键检测（#147）：对池里每个号（含停用的）抓一次 /app，不发对话、不耗额度。
+// 服务端并行跑，同一出口的并发仍按 per_ip_concurrent 排队，号多时要等一会儿。
+async function checkAllCookieAccts(btn) {
+  const old = btn.textContent;
+  btn.textContent = t('检测中…'); btn.disabled = true;
+  let d;
+  try {
+    const r = await fetch('api/cookies/check-all', { method: 'POST', credentials: 'include' });
+    d = await r.json().catch(() => ({}));
+    if (!r.ok) { flash(t('检测失败：') + t(d.error || r.status)); return; }
+  } finally {
+    btn.textContent = old; btn.disabled = false;
+  }
+  const results = d.results || [];
+  if (!results.length) { flash('Cookie 池是空的'); return; }
+  const rank = c => c.dead ? 0 : (c.ok ? 2 : 1);
+  results.sort((a, b) => rank(a) - rank(b) || a.id - b.id);
+  const rows = results.map(c => `
+    <tr>
+      <td class="nw">#${c.id} ${escapeHtml(c.label && c.label !== '#' + c.id ? c.label : '')}</td>
+      <td class="nw">${c.dead ? '<span class="badge fail">失效</span>'
+        : c.ok ? '<span class="badge ok">有效</span>'
+        : '<span class="badge warn" title="断网、出口被拦或拿不到出口，说明不了号的死活">检测不了</span>'}</td>
+      <td style="font-size:12px">${escapeHtml(t(c.detail || ''))}</td>
+    </tr>`).join('');
+  const summary = LANG === 'en'
+    ? `${d.valid} valid / ${d.dead} dead / ${d.unknown} inconclusive.` + (d.dead ? ' Use "Delete dead" to remove the dead ones.' : '')
+    : `有效 ${d.valid} / 失效 ${d.dead} / 检测不了 ${d.unknown}。` + (d.dead ? '失效的号可以用「删除已失效」一起删掉。' : '');
+  await buildModal({
+    title: '检测结果', desc: escapeHtml(summary), wide: true, submitText: '确定',
+    bodyHTML: `<div style="max-height:50vh;overflow:auto"><table><tbody>${rows}</tbody></table></div>`,
+    onSubmit: () => true,
+  });
+  await refreshPage();
+}
+
+// 删除已失效（#147）：只列确定死了的号——自动停用的（连续 3 次鉴权失败），以及最近一次
+// 检测判为失效、之后没成功过的。手动停用、只失败过一两次、检测不了的都不算。
+async function deleteDeadCookieAccts() {
+  const d = await api('api/cookies/dead');
+  const items = d.items || [];
+  if (!items.length) {
+    flash('没有可删的失效号（只算自动停用的号，和检测判为失效的号）');
+    return;
+  }
+  const rows = items.map(c => `
+    <tr>
+      <td class="nw">#${c.id} ${escapeHtml(c.label && c.label !== '#' + c.id ? c.label : '')}</td>
+      <td style="font-size:12px">${escapeHtml(t(c.reason || ''))}</td>
+    </tr>`).join('');
+  const ok = await buildModal({
+    title: '删除已失效的号',
+    desc: LANG === 'en'
+      ? `Delete these ${items.length} account(s)? This cannot be undone.`
+      : `确定删除下面 ${items.length} 个号？此操作不可撤销。`,
+    wide: true, danger: true,
+    submitText: LANG === 'en' ? `Delete ${items.length}` : `删除 ${items.length} 个`,
+    bodyHTML: `<div style="max-height:50vh;overflow:auto"><table><tbody>${rows}</tbody></table></div>`,
+    onSubmit: () => true,
+  });
+  if (!ok) return;
+  const r = await api('api/cookies/dead', {
+    method: 'POST', body: JSON.stringify({ ids: items.map(c => c.id) }),
+  });
+  if (r.error) { flash(t('删除失败：') + t(r.error)); await refreshPage(); return; }
+  const n = (r.deleted || []).length, skip = (r.skipped || []).length;
+  flash(LANG === 'en'
+    ? `Deleted ${n}` + (skip ? `, skipped ${skip} (recovered meanwhile)` : '')
+    : `已删除 ${n} 个` + (skip ? `，跳过 ${skip} 个（期间恢复了）` : ''));
   await refreshPage();
 }
 async function toggleProxy(id) {
@@ -2688,6 +2762,20 @@ const I18N_EN = {
   '检测失败': 'Check failed',
   '保活失败': 'Keepalive failed',
   '检测中…': 'Checking…',
+  '一键检测': 'Check all',
+  '删除已失效': 'Delete dead',
+  '对每个号抓一次 /app 看登录态，不发对话、不耗额度': 'Fetch /app once per account to see whether it is still signed in; sends no chat and uses no quota',
+  '删除自动停用的号，和检测判为失效的号；删除前会列出来让你确认': 'Delete auto-disabled accounts and accounts a check found dead; they are listed for confirmation first',
+  '检测结果': 'Check results',
+  '有效': 'Valid',
+  '失效': 'Dead',
+  '检测不了': 'Inconclusive',
+  '断网、出口被拦或拿不到出口，说明不了号的死活': 'Network error, egress blocked or no egress available; says nothing about the account',
+  'Cookie 池是空的': 'The Cookie pool is empty',
+  '删除已失效的号': 'Delete dead accounts',
+  '没有可删的失效号（只算自动停用的号，和检测判为失效的号）': 'No dead accounts to delete (only auto-disabled accounts and accounts a check found dead count)',
+  '登录态有效，但缺 SAPISID（算不出授权头，部分接口会被当匿名）': 'Login state valid, but missing SAPISID (cannot sign auth header, some APIs treated as anonymous)',
+  '页面跳到了登录页，但这个号刚换发过 1PSIDTS、会话还活着，这次不计失败，稍后再检测': 'Redirected to the sign-in page, but this account just had its 1PSIDTS reissued and the session is alive; not counted as a failure, check again later',
   '保存': 'Save',
   '测试': 'Test',
   '重试': 'Retry',
