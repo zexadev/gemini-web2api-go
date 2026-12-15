@@ -627,6 +627,25 @@ func autoDisableIfDead(id int64) {
 	}
 }
 
+// checkSlotWait 是检测账号时等出口并发槽位的上限。同一个出口同时最多 per_ip_concurrent
+// 个请求，满了 acquireSlot 直接报错不排队；一键检测是并行跑的，号一多必然撞上。检测
+// 不急，等一下比报「拿不到出口」有用。
+const checkSlotWait = 30 * time.Second
+
+// acquireCheckSlot 是会等的 acquireSlot：只在「瞬时并发满了」时每 200ms 重试，直到 wait
+// 用完。每分钟 / 每小时额度满了不等（要等几十秒到一小时），照原样报错。
+func acquireCheckSlot(preferProxyID int64, wait time.Duration) (Proxy, bool, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		p, ok, err := acquireSlot(preferProxyID)
+		var rl *RateLimitError
+		if ok || !errors.As(err, &rl) || rl.Reason != "concurrent" || !time.Now().Before(deadline) {
+			return p, ok, err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // CookieCheck 是一次 cookie 有效性检测的结果。
 type CookieCheck struct {
 	OK        bool   `json:"ok"`
@@ -644,7 +663,7 @@ type CookieCheck struct {
 // 只抓页面，不发对话，不消耗生成配额。
 func checkAccountCookie(a CookieAccount) CookieCheck {
 	t0 := time.Now()
-	picked, ok, err := acquireSlot(a.ProxyID)
+	picked, ok, err := acquireCheckSlot(a.ProxyID, checkSlotWait)
 	if !ok {
 		return CookieCheck{Detail: "拿不到出口：" + err.Error()}
 	}
