@@ -12,8 +12,15 @@ package app
 //	[remaining, used_ratio, kind, [[reset_seconds, nanos]], null, null, capacity]
 //
 // kind 1 = 5-hour window, kind 2 = weekly window: within one account the kind-2 reset is
-// always later, and the capacities match "refreshes every 5 h until a weekly cap". Any other
-// kind value has not been seen; it is returned as-is with window "unknown" rather than guessed.
+// always later, and the capacities match "refreshes every 5 h until a weekly cap".
+//
+// kind 6 = "extra usage" AI credits (seen 2026-12-15 on a free account as
+// [15,0,6,null,null,[[now+24h,nanos],22],15]). The usage page knows three pool types,
+// GXU_FIVE_HOURLY / GXU_WEEKLY / OVERAGE_CREDITS, and shows only a balance for the credits
+// pool; 6 is the one without a window, so it is taken to be OVERAGE_CREDITS (the page uses
+// names, not numbers). Its time at index 5 is always "now + 24 h", so it is not a reset time.
+// For credits and for any kind not seen yet, only the remaining value is interpreted and the
+// raw bucket is returned alongside.
 
 import (
 	"fmt"
@@ -26,14 +33,17 @@ import (
 var fetchUsageFn = fetchUsage
 
 type quotaBucket struct {
-	Window      string  `json:"window"` // "5h" | "weekly" | "unknown"
-	Kind        int     `json:"kind"`
-	Remaining   float64 `json:"remaining"`
-	Capacity    float64 `json:"capacity"`
-	UsedRatio   float64 `json:"used_ratio"`
-	UsedPercent float64 `json:"used_percent"`
-	ResetsAt    int64   `json:"resets_at,omitempty"`
-	ResetsIn    int64   `json:"resets_in_seconds,omitempty"`
+	Window    string  `json:"window"` // "5h" | "weekly" | "overage_credits" | "unknown"
+	Kind      int     `json:"kind"`
+	Remaining float64 `json:"remaining"`
+	// 下面几项只有 5h / 每周这两种有窗口的桶才填。
+	Capacity    *float64 `json:"capacity,omitempty"`
+	UsedRatio   *float64 `json:"used_ratio,omitempty"`
+	UsedPercent *float64 `json:"used_percent,omitempty"`
+	ResetsAt    int64    `json:"resets_at,omitempty"`
+	ResetsIn    int64    `json:"resets_in_seconds,omitempty"`
+	// 积分桶和没见过的类型带上原始数组，含义没对上的位置不替客户端解释。
+	Raw []any `json:"raw,omitempty"`
 }
 
 type accountQuotaView struct {
@@ -50,6 +60,8 @@ func quotaWindowName(kind int) string {
 		return "5h"
 	case 2:
 		return "weekly"
+	case 6:
+		return "overage_credits"
 	}
 	return "unknown"
 }
@@ -82,14 +94,14 @@ func parseQuotaBuckets(body string, now time.Time) (int, []quotaBucket) {
 			if len(b) > 6 {
 				capacity, _ = b[6].(float64)
 			}
-			q := quotaBucket{
-				Window:      quotaWindowName(int(kind)),
-				Kind:        int(kind),
-				Remaining:   remaining,
-				Capacity:    capacity,
-				UsedRatio:   used,
-				UsedPercent: used * 100,
+			q := quotaBucket{Window: quotaWindowName(int(kind)), Kind: int(kind), Remaining: remaining}
+			if kind != 1 && kind != 2 {
+				q.Raw = b
+				out = append(out, q)
+				continue
 			}
+			percent := used * 100
+			q.Capacity, q.UsedRatio, q.UsedPercent = &capacity, &used, &percent
 			if ts, _ := b[3].([]any); len(ts) > 0 {
 				if pair, _ := ts[0].([]any); len(pair) > 0 {
 					if sec, _ := pair[0].(float64); sec > 0 {
