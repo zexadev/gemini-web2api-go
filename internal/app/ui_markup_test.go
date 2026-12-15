@@ -248,6 +248,8 @@ const uiImageText = `Completed in 1859.
 
 <Image alt="Missing one" caption="Not in this frame" src="image_agent_tag_999"/>
 
+<Image alt="e-commerce product photography of a white ceramic mug" src="image_generation_content/6044758292959010225"/>
+
 The end.`
 
 const uiImageWant = `Completed in 1859.
@@ -266,7 +268,8 @@ const uiImageWant = `Completed in 1859.
 
 The end.`
 
-// #130：网页图片按占位 id 认领同帧数据，换成缩略图 + 来源页 + 说明；帧里没有的只留说明。
+// #130：网页图片按占位 id 认领同帧数据，换成缩略图 + 来源页 + 说明；帧里没有的只留说明；
+// #123：生图的 <Image> 占位整行去掉。
 func TestRenderUIImages(t *testing.T) {
 	got := renderedTextsInLine(uiFrameWithImages(t, uiImageText), true)
 	if len(got) != 1 || got[0] != uiImageWant {
@@ -322,5 +325,17 @@ func TestRenderUIImageEdges(t *testing.T) {
 		"\n\n*x\\*y*"
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// #123 提报人贴的原样：生图回复的正文只有这一行标签（真图另外附在后面），去掉后正文为空。
+func TestRenderUIImageGenerationTagOnly(t *testing.T) {
+	for _, in := range []string{
+		`<Image alt="product photo of a red apple on a white table" src="image_generation_content/5187112988395251214"/>`,
+		`<Image alt="a mug" src="http://googleusercontent.com/image_generation_content/5187112988395251214"/>` + "\n",
+	} {
+		if got := renderUIMarkup(in, uiFrameData{}, true); strings.TrimSpace(got) != "" {
+			t.Errorf("%q → %q", in, got)
+		}
 	}
 }

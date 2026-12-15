@@ -20,6 +20,7 @@ import (
 //	<TemplateWidget header_title=… templateName="checklist">```json …```</TemplateWidget>  清单
 //	<Timeline><TimelineEvent title=… time=…>正文</TimelineEvent>…</Timeline>  时间线（#139）
 //	<Image alt=… caption=… src="image_agent_tag_N"/>                    搜来的网页图片（#130）
+//	<Image alt=… src="image_generation_content/N"/>                      生图的占位（#123）
 //
 // 匿名和登录态都会出，模型头下标 8 的旗标怎么填都关不掉，只能在这边转成 Markdown，
 // 否则客户端看到的是一堆裸标签。视频的标题/链接不在标签里，在同一帧的
@@ -113,6 +114,7 @@ func imagesInLine(line string) map[string]uiImage {
 const (
 	googleUserContentPrefix = "http://googleusercontent.com/"
 	imageAgentTagPrefix     = "image_agent_tag_"
+	imageGenSrcPrefix       = "image_generation_content/"
 )
 
 // imageTagSrc 取 <Image> 标签的 src，去掉可能带的 http://googleusercontent.com/ 前缀。
@@ -263,8 +265,10 @@ func uiBlockWellFormed(name, open string, body []string) bool {
 	case "Timeline":
 		return uiChildrenWellFormed(body, "TimelineEvent")
 	case "Image":
-		// 只认自闭合、src 是网页图片占位的；别的 src 不知道是什么，原样留下
-		return strings.HasSuffix(open, "/>") && strings.HasPrefix(imageTagSrc(uiAttrs(open)), imageAgentTagPrefix)
+		// 只认自闭合、src 是已知两种占位的；别的 src 不知道是什么，原样留下
+		src := imageTagSrc(uiAttrs(open))
+		return strings.HasSuffix(open, "/>") &&
+			(strings.HasPrefix(src, imageAgentTagPrefix) || strings.HasPrefix(src, imageGenSrcPrefix))
 	}
 	return true
 }
@@ -344,7 +348,7 @@ func renderUIBlock(name string, attrs map[string]string, body []string, data uiF
 }
 
 // renderUIImage：网页图片换成「缩略图，点开是来源页」，下面一行斜体写说明和站名；
-// 帧里找不到这张图的数据就只留说明。
+// 帧里找不到这张图的数据就只留说明。生图的占位标签整行去掉：真图我们另外取回附在末尾。
 func renderUIImage(attrs map[string]string, images map[string]uiImage) string {
 	src := imageTagSrc(attrs)
 	if !strings.HasPrefix(src, imageAgentTagPrefix) {
