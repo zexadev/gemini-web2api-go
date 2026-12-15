@@ -207,3 +207,120 @@ func TestRenderUIMarkupTimeline(t *testing.T) {
 		t.Fatalf("残缺块应原样保留: %q", got)
 	}
 }
+
+// #130 实测的三条 inner[4][0][12][1] 条目（2026-12-15，4 Hydrogen）：普通网页图两条（正文只用了
+// 第二条）、Getty 授权图一条（没有站名，署名在 [0][10]）。
+var uiImageEntries = []string{
+	`[[["https://virtualtours-assets.parliament.uk/elizabeth-tower/assets/images/facebook.jpg?v=1.6"],null,1260,630],[["https://virtualtours-assets.parliament.uk/elizabeth-tower/index.html"],"Big Ben | Virtual Tour",7,null,null,"UK Parliament"],null,[["https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcT78GIW05Sf40bWozYxnnxWAatinTkeyy0PxjOKSJ9sM1Gq6R58YbJWW4hT&s=10"],null,447,223],null,null,null,["http://googleusercontent.com/image_agent_tag_3219832779690115382",null,"Big Ben Elizabeth Tower London_iss_1",null,null,1]]`,
+	`[[["https://www.europeanheritageawards.eu/wp-content/uploads/2026/04/HA2026-UK-Elizabeth-Tower-Big-Ben-scaled.jpg"],null,2560,1920],[["https://www.europeanheritageawards.eu/winners/elizabeth-tower-big-ben/"],"Elizabeth Tower - Big Ben - European Heritage Awards / Europa ...",7,null,null,"European Heritage Awards / Europa Nostra Awards"],null,[["https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQOkMYP3kdNLQypnxWwsiLdnbBrQoU3a0ECIR1UUt-OnIOReAHioLA1-J8&s=10"],null,640,480],null,null,null,["http://googleusercontent.com/image_agent_tag_3219832779690117396",null,"Big Ben Elizabeth Tower London",null,null,1]]`,
+	`[[["https://encrypted-tbn2.gstatic.com/licensed-image?q=tbn:ANd9GcQhbEC32P8v8ul2CnmEx5OlM5QDoNxP93p2Q6bcpEqMMgsPlS3z16bsH9UvDwehwsbqktJmQqMof5VA6EA"],null,1360,2048,null,null,null,null,"getty:477339659","getty","Getty Images",null,null,null,"anmalkov"],[["https://www.gettyimages.com/detail/photo/lighting-the-eiffel-tower-july-31-2011-in-paris-royalty-free-image/477339659"],"",8],null,[["https://encrypted-tbn2.gstatic.com/licensed-image?q=tbn:ANd9GcQhbEC32P8v8ul2CnmEx5OlM5QDoNxP93p2Q6bcpEqMMgsPlS3z16bsH9UvDwehwsbqktJmQqMof5VA6EA"],null,1360,2048],null,null,null,["http://googleusercontent.com/image_agent_tag_1733091010594445788",null,"Eiffel Tower illuminated at night golden lights",null,null,1]]`,
+}
+
+// uiFrameWithImages 拼一帧内容帧：正文 text，inner[4][0][12][1] 放上面的图片条目。
+func uiFrameWithImages(t *testing.T, text string) string {
+	t.Helper()
+	var entries []interface{}
+	for _, s := range uiImageEntries {
+		var e interface{}
+		if err := json.Unmarshal([]byte(s), &e); err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, e)
+	}
+	cand := make([]interface{}, 13)
+	cand[0] = "rc_1"
+	cand[1] = []interface{}{text}
+	cand[12] = []interface{}{nil, entries}
+	inner := make([]interface{}, 5)
+	inner[4] = []interface{}{cand}
+	innerJSON, _ := json.Marshal(inner)
+	line, _ := json.Marshal([]interface{}{[]interface{}{"wrb.fr", nil, string(innerJSON)}})
+	return string(line)
+}
+
+const uiImageText = `Completed in 1859.
+
+<Image alt="Close-up view of the restored Elizabeth Tower clock face and spire" caption="Elizabeth Tower clock face" src="image_agent_tag_3219832779690117396"/>
+
+---
+
+<Image alt="The Eiffel Tower glowing in golden illumination" caption="Golden illumination and summit beacon" src="image_agent_tag_1733091010594445788"/>
+
+<Image alt="Missing one" caption="Not in this frame" src="image_agent_tag_999"/>
+
+The end.`
+
+const uiImageWant = `Completed in 1859.
+
+[![Close-up view of the restored Elizabeth Tower clock face and spire](https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQOkMYP3kdNLQypnxWwsiLdnbBrQoU3a0ECIR1UUt-OnIOReAHioLA1-J8&s=10)](https://www.europeanheritageawards.eu/winners/elizabeth-tower-big-ben/)
+
+*Elizabeth Tower clock face — European Heritage Awards / Europa Nostra Awards*
+
+---
+
+[![The Eiffel Tower glowing in golden illumination](https://encrypted-tbn2.gstatic.com/licensed-image?q=tbn:ANd9GcQhbEC32P8v8ul2CnmEx5OlM5QDoNxP93p2Q6bcpEqMMgsPlS3z16bsH9UvDwehwsbqktJmQqMof5VA6EA)](https://www.gettyimages.com/detail/photo/lighting-the-eiffel-tower-july-31-2011-in-paris-royalty-free-image/477339659)
+
+*Golden illumination and summit beacon — Getty Images*
+
+*Not in this frame*
+
+The end.`
+
+// #130：网页图片按占位 id 认领同帧数据，换成缩略图 + 来源页 + 说明；帧里没有的只留说明。
+func TestRenderUIImages(t *testing.T) {
+	got := renderedTextsInLine(uiFrameWithImages(t, uiImageText), true)
+	if len(got) != 1 || got[0] != uiImageWant {
+		t.Fatalf("got:\n%s", strings.Join(got, "\n====\n"))
+	}
+}
+
+// 流式逐字喂：每一步都是最终输出的前缀，不漏出半截 <Image 标签。
+func TestRenderUIImagesStreamingPrefix(t *testing.T) {
+	for i := 1; i <= len(uiImageText); i++ {
+		got := renderedTextsInLine(uiFrameWithImages(t, uiImageText[:i]), false)
+		if len(got) != 1 {
+			t.Fatalf("前 %d 字节: %d 段正文", i, len(got))
+		}
+		if !strings.HasPrefix(uiImageWant, got[0]) {
+			t.Fatalf("前 %d 字节的输出不是最终输出的前缀:\n%s", i, got[0])
+		}
+		if strings.Contains(got[0], "<Image") || strings.Contains(got[0], "<Ima") {
+			t.Fatalf("前 %d 字节漏出了标签:\n%s", i, got[0])
+		}
+	}
+}
+
+func TestImagesInLine(t *testing.T) {
+	got := imagesInLine(uiFrameWithImages(t, "x"))
+	if len(got) != 3 {
+		t.Fatalf("got %d images: %+v", len(got), got)
+	}
+	if g := got["image_agent_tag_3219832779690115382"]; g.Credit != "UK Parliament" ||
+		g.Page != "https://virtualtours-assets.parliament.uk/elizabeth-tower/index.html" {
+		t.Errorf("网页图: %+v", g)
+	}
+	if g := got["image_agent_tag_1733091010594445788"]; g.Credit != "Getty Images" ||
+		!strings.HasPrefix(g.Thumb, "https://encrypted-tbn2.gstatic.com/licensed-image?") {
+		t.Errorf("授权图: %+v", g)
+	}
+}
+
+// 不认识的 src、代码围栏里的、括号和方括号都不能弄坏输出。
+func TestRenderUIImageEdges(t *testing.T) {
+	unknown := `<Image alt="a" src="something_else_1"/>`
+	if got := renderUIMarkup(unknown, uiFrameData{}, true); got != unknown {
+		t.Errorf("不认识的 src 应原样留下: %q", got)
+	}
+	fenced := "```jsx\n<Image alt=\"a\" src=\"image_agent_tag_1\"/>\n```"
+	if got := renderUIMarkup(fenced, uiFrameData{}, true); got != fenced {
+		t.Errorf("代码围栏里的不该动: %q", got)
+	}
+	data := uiFrameData{images: map[string]uiImage{"image_agent_tag_1": {
+		Thumb: "https://t.example/x y", Page: "https://en.wikipedia.org/wiki/Big_Ben_(disambiguation)"}}}
+	got := renderUIMarkup(`<Image alt="a [b] *c*" caption="x*y" src="http://googleusercontent.com/image_agent_tag_1"/>`, data, true)
+	want := `[![a \[b\] \*c\*](https://t.example/x%20y)](https://en.wikipedia.org/wiki/Big_Ben_%28disambiguation%29)` +
+		"\n\n*x\\*y*"
+	if got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}

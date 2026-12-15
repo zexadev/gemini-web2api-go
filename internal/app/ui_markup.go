@@ -19,16 +19,24 @@ import (
 //	<FollowUp label=… query=…/>                                         单条追问
 //	<TemplateWidget header_title=… templateName="checklist">```json …```</TemplateWidget>  清单
 //	<Timeline><TimelineEvent title=… time=…>正文</TimelineEvent>…</Timeline>  时间线（#139）
+//	<Image alt=… caption=… src="image_agent_tag_N"/>                    搜来的网页图片（#130）
 //
 // 匿名和登录态都会出，模型头下标 8 的旗标怎么填都关不掉，只能在这边转成 Markdown，
 // 否则客户端看到的是一堆裸标签。视频的标题/链接不在标签里，在同一帧的
-// inner[4][0][12][4][N][4][0]（N 对应占位 id 的后缀），闭合标签出现的那一帧里就有。
+// inner[4][0][12][4][N][4][0]（N 对应占位 id 的后缀），闭合标签出现的那一帧里就有。网页图片的
+// 数据在 inner[4][0][12][1]，第一帧就有、比标签先到。
 //
 // 只认行首的已知标签、跳过代码围栏里的内容：用户让模型写 HTML/JSX 时别误伤。
 
 // uiFrameData 是同一帧里正文之外的组件数据，渲染组件时按占位 id 取。
 type uiFrameData struct {
-	videos [][]uiVideo // 视频轮播，下标对应 youtube_video_N 的 N
+	videos [][]uiVideo        // 视频轮播，下标对应 youtube_video_N 的 N
+	images map[string]uiImage // 网页图片，key 是 image_agent_tag_N
+}
+
+// uiImage 是一张网页图片：缩略图、来源页、站名或版权署名。
+type uiImage struct {
+	Thumb, Page, Credit string
 }
 
 // uiVideo 是视频轮播里的一条。
@@ -38,7 +46,7 @@ type uiVideo struct {
 
 var uiBlockTags = map[string]bool{
 	"Sequence": true, "Steps": true, "Carousel": true, "ElicitationsGroup": true,
-	"FollowUp": true, "TemplateWidget": true, "Timeline": true,
+	"FollowUp": true, "TemplateWidget": true, "Timeline": true, "Image": true,
 }
 
 var (
@@ -67,6 +75,49 @@ func videosInLine(line string) [][]uiVideo {
 		out = append(out, vs)
 	}
 	return out
+}
+
+// imagesInLine 从一帧里取网页图片数据，key 是占位 id（image_agent_tag_N）。
+//
+// 每条 inner[4][0][12][1][i] 是一张候选图（实测）：[0][0][0] 原图、[1][0][0] 来源页、
+// [1][5] 站名、[3][0][0] gstatic 缩略图、[7][0] 占位链 http://googleusercontent.com/<id>。
+// 候选可能比正文用到的多（一次 8 张只用 2 张），只能按 id 认领，不能按顺序。
+// Getty 这类授权图没有站名，署名在 [0][10]，原图和缩略图是同一个 gstatic 链接。
+//
+// 只取缩略图不取原图：缩略图在 Google 的公开域名上、不要 cookie，客户端能直接加载；
+// 原图在任意第三方站点，经来源页也能找到。
+func imagesInLine(line string) map[string]uiImage {
+	cand := jsonIndex(jsonIndex(innerOfLine(line), 4), 0)
+	items, _ := jsonIndex(jsonIndex(cand, 12), 1).([]interface{})
+	out := map[string]uiImage{}
+	for _, it := range items {
+		key, _ := jsonIndex(jsonIndex(it, 7), 0).(string)
+		key = strings.TrimPrefix(key, googleUserContentPrefix)
+		thumb, _ := jsonIndex(jsonIndex(jsonIndex(it, 3), 0), 0).(string)
+		if !strings.HasPrefix(key, imageAgentTagPrefix) || !strings.HasPrefix(thumb, "https://") {
+			continue
+		}
+		page, _ := jsonIndex(jsonIndex(jsonIndex(it, 1), 0), 0).(string)
+		credit, _ := jsonIndex(jsonIndex(it, 1), 5).(string)
+		if credit == "" {
+			credit, _ = jsonIndex(jsonIndex(it, 0), 10).(string)
+		}
+		if !strings.HasPrefix(page, "https://") && !strings.HasPrefix(page, "http://") {
+			page = ""
+		}
+		out[key] = uiImage{Thumb: thumb, Page: page, Credit: credit}
+	}
+	return out
+}
+
+const (
+	googleUserContentPrefix = "http://googleusercontent.com/"
+	imageAgentTagPrefix     = "image_agent_tag_"
+)
+
+// imageTagSrc 取 <Image> 标签的 src，去掉可能带的 http://googleusercontent.com/ 前缀。
+func imageTagSrc(attrs map[string]string) string {
+	return strings.TrimPrefix(attrs["src"], googleUserContentPrefix)
 }
 
 // innerOfLine 解出 wrb.fr 帧里的 inner 数组，不是内容帧返回 nil。
@@ -211,6 +262,9 @@ func uiBlockWellFormed(name, open string, body []string) bool {
 		return uiChildrenWellFormed(body, "Step")
 	case "Timeline":
 		return uiChildrenWellFormed(body, "TimelineEvent")
+	case "Image":
+		// 只认自闭合、src 是网页图片占位的；别的 src 不知道是什么，原样留下
+		return strings.HasSuffix(open, "/>") && strings.HasPrefix(imageTagSrc(uiAttrs(open)), imageAgentTagPrefix)
 	}
 	return true
 }
@@ -283,8 +337,57 @@ func renderUIBlock(name string, attrs map[string]string, body []string, data uiF
 		return renderUITemplate(attrs, body)
 	case "Timeline":
 		return renderUITimeline(body)
+	case "Image":
+		return renderUIImage(attrs, data.images)
 	}
 	return ""
+}
+
+// renderUIImage：网页图片换成「缩略图，点开是来源页」，下面一行斜体写说明和站名；
+// 帧里找不到这张图的数据就只留说明。
+func renderUIImage(attrs map[string]string, images map[string]uiImage) string {
+	src := imageTagSrc(attrs)
+	if !strings.HasPrefix(src, imageAgentTagPrefix) {
+		return ""
+	}
+	caption := attrs["caption"]
+	img, ok := images[src]
+	var parts []string
+	if ok {
+		alt := attrs["alt"]
+		if alt == "" {
+			alt = caption
+		}
+		md := "![" + mdEscape(alt) + "](" + mdURL(img.Thumb) + ")"
+		if img.Page != "" {
+			md = "[" + md + "](" + mdURL(img.Page) + ")"
+		}
+		parts = append(parts, md)
+	}
+	desc := caption
+	if ok && img.Credit != "" {
+		if desc != "" {
+			desc += " — "
+		}
+		desc += img.Credit
+	}
+	if desc == "" && !ok {
+		desc = attrs["alt"]
+	}
+	if desc != "" {
+		parts = append(parts, "*"+mdEscape(desc)+"*")
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// mdEscape 转义会打断链接文字和斜体的字符。
+func mdEscape(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`, `*`, `\*`).Replace(s)
+}
+
+// mdURL 让网址能放进 Markdown 的 (…)：括号和空白会提前结束链接。
+func mdURL(u string) string {
+	return strings.NewReplacer("(", "%28", ")", "%29", " ", "%20", "\n", "", "\r", "").Replace(u)
 }
 
 // renderUITimeline 把 <TimelineEvent> 渲染成列表项：粗体标题，时间单独一行用斜体（时间线里
@@ -412,13 +515,17 @@ func dedent(lines []string) string {
 	return strings.Join(out, "\n")
 }
 
-// renderedTextsInLine 是 textsInLine 加组件渲染、去生图占位链。视频数据只在正文里有轮播时才去解析。
+// renderedTextsInLine 是 textsInLine 加组件渲染、去生图占位链。视频、网页图片的数据只在正文里有
+// 对应标签时才去解析。
 func renderedTextsInLine(line string, final bool) []string {
 	ts := textsInLine(line)
 	var data uiFrameData
 	for i, t := range ts {
 		if data.videos == nil && strings.Contains(t, "<Carousel") {
 			data.videos = videosInLine(line)
+		}
+		if data.images == nil && strings.Contains(t, "<Image") {
+			data.images = imagesInLine(line)
 		}
 		ts[i] = stripImagePlaceholders(renderUIMarkup(t, data, final), final)
 	}
