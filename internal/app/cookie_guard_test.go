@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"testing"
+	"time"
 )
 
 // 连续鉴权失败要自动停用，否则死号会一直排在挑号队列里，
@@ -167,6 +168,83 @@ func TestAppPageErrorMissingOSID(t *testing.T) {
 	}
 	if e := appPageError(302, login, ""); e.MissingOSID {
 		t.Error("匿名没有 cookie，不该报缺 OSID")
+	}
+}
+
+// #144：带 OSID 的号 /app 跳登录页，但哨兵刚换发过 1PSIDTS（会话活着），不计失败、不停用；
+// 没有换发证明时照旧计数，满阈值停用。
+func TestLoginRedirectWhileAliveNotCounted(t *testing.T) {
+	const cookie = "SID=a; OSID=o; SAPISID=s1; __Secure-1PSID=p1"
+	login := "https://accounts.google.com/ServiceLogin?passive=1209600&osid=1"
+	redirect := appPageError(302, login, cookie)
+
+	alive, err := accountAdd("alive-302", cookie, "")
+	if err != nil {
+		t.Fatalf("插账号失败: %v", err)
+	}
+	t.Cleanup(func() { _ = accountDelete(alive); forgetSessionProof(alive) })
+	note1PSIDTSProof(alive, []string{"__Secure-1PSIDTS", "__Secure-3PSIDTS"}, nil)
+	for i := 0; i < maxCookieAuthFailures+2; i++ {
+		markXSRFFailure(alive, redirect)
+	}
+	if a := accountByID(alive); a == nil || a.Status != "enabled" || a.FailCount != 0 {
+		t.Fatalf("会话刚证明活着，跳登录页不该计数, got %+v", a)
+	}
+
+	unproven, err := accountAdd("unproven-302", "SID=b; OSID=o; SAPISID=s2; __Secure-1PSID=p2", "")
+	if err != nil {
+		t.Fatalf("插账号失败: %v", err)
+	}
+	t.Cleanup(func() { _ = accountDelete(unproven) })
+	for i := 0; i < maxCookieAuthFailures; i++ {
+		markXSRFFailure(unproven, redirect)
+	}
+	if a := accountByID(unproven); a == nil || a.Status != "disabled" {
+		t.Fatalf("没有换发证明，跳登录页要照旧计数直到停用, got %+v", a)
+	}
+}
+
+// 豁免只管「带 OSID 跳登录页」：缺 OSID、页面没 SNlM0e、401 都照旧算 cookie 的错；
+// /sorry 本来就不算。证明过期或之后哨兵被拒，豁免失效。
+func TestLoginRedirectWhileAliveScope(t *testing.T) {
+	const id int64 = -144
+	t.Cleanup(func() { forgetSessionProof(id) })
+	login := "https://accounts.google.com/ServiceLogin?passive=1209600&osid=1"
+	redirect := appPageError(302, login, "SID=a; OSID=o; SAPISID=b")
+
+	if loginRedirectWhileAlive(id, redirect) {
+		t.Fatal("没有换发记录时不能豁免")
+	}
+	note1PSIDTSProof(id, []string{"__Secure-1PSIDTS"}, nil)
+	if !loginRedirectWhileAlive(id, redirect) {
+		t.Fatal("刚换发成功、带 OSID 跳登录页应豁免")
+	}
+	if !loginRedirectWhileAlive(id, fmt.Errorf("wrap: %w", redirect)) {
+		t.Error("包一层的错误也要认出来")
+	}
+	for name, e := range map[string]error{
+		"缺 OSID":   appPageError(302, login, "SID=a; SAPISID=b"),
+		"无 SNlM0e": errMissingXSRFToken,
+		"401":      newAppPageStatusError(401, ""),
+		"sorry":    newAppPageStatusError(302, "https://www.google.com/sorry/index"),
+		"网络错误":     io.ErrUnexpectedEOF,
+	} {
+		if loginRedirectWhileAlive(id, e) {
+			t.Errorf("%s 不该被豁免", name)
+		}
+	}
+
+	psidtsMu.Lock()
+	psidtsOKAt[id] = time.Now().Add(-sessionAliveWindow - time.Second)
+	psidtsMu.Unlock()
+	if loginRedirectWhileAlive(id, redirect) {
+		t.Error("证明过期后不能再豁免")
+	}
+
+	note1PSIDTSProof(id, []string{"__Secure-1PSIDTS"}, nil)
+	note1PSIDTSProof(id, nil, errors.New("RotateCookies 1PSIDTS 返回 HTTP 401（x）"))
+	if loginRedirectWhileAlive(id, redirect) {
+		t.Error("换发成功之后哨兵又被拒，证明要作废")
 	}
 }
 

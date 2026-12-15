@@ -44,6 +44,9 @@ const (
 	rotate1PSIDTSBody = `[000,"-0000000000000000000"]`
 	// 打太勤会 429。Gemini-API / notebooklm-py 都用 60 秒地板。
 	min1PSIDTSInterval = 60 * time.Second
+	// 哨兵换发成功之后多久之内，算这个号的会话「刚证明过还活着」（见 sessionProvenAlive）。
+	// 取一个轮转间隔（10 分钟）再加余量：定时保活正常在跑时，证明不会在两轮之间断档。
+	sessionAliveWindow = 15 * time.Minute
 )
 
 // 刷新 1PSIDTS 只带这一对。多带实测会 401。
@@ -52,6 +55,10 @@ var rotate1PSIDTSCookies = []string{"__Secure-1PSID", "__Secure-1PSIDTS"}
 var (
 	psidtsMu     sync.Mutex
 	psidtsLastAt = map[int64]time.Time{}
+	// psidtsOKAt 是每个号最近一次哨兵真的换发出新 __Secure-1PSIDTS 的时间，之后哨兵被拒
+	// （401/403）就删掉。psidtsLastAt 连 401、429 也记，不能拿来当证明。只存内存，重启后
+	// 没有记录，按「没证明」处理。
+	psidtsOKAt = map[int64]time.Time{}
 )
 
 // 页面里形如：init('4162200486104360679', 658.0, 0.0, 0.0, 600.0)
@@ -137,6 +144,7 @@ func tryRotate1PSIDTS(id int64, cookie, proxyURL string) (string, []string, erro
 	}
 	c2, names, err := rotate1PSIDTS(cookie, proxyURL)
 	note1PSIDTSAttempt(id, err)
+	note1PSIDTSProof(id, names, err)
 	if err != nil {
 		return cookie, nil, err
 	}
@@ -170,6 +178,39 @@ func note1PSIDTSAttempt(id int64, err error) {
 	psidtsMu.Lock()
 	psidtsLastAt[id] = time.Now()
 	psidtsMu.Unlock()
+}
+
+// note1PSIDTSProof 记下这次哨兵能不能证明会话还活着：响应里换发了新的
+// __Secure-1PSIDTS 就记时间；401/403 说明票被拒，删掉旧证明；429、网络错误、
+// 200 但没换发都说明不了什么，不动。
+func note1PSIDTSProof(id int64, names []string, err error) {
+	psidtsMu.Lock()
+	defer psidtsMu.Unlock()
+	if err != nil {
+		if msg := err.Error(); strings.Contains(msg, "HTTP 401") || strings.Contains(msg, "HTTP 403") {
+			delete(psidtsOKAt, id)
+		}
+		return
+	}
+	for _, n := range names {
+		if n == "__Secure-1PSIDTS" {
+			psidtsOKAt[id] = time.Now()
+			return
+		}
+	}
+}
+
+// sessionProvenAlive 判断这个号的会话是不是刚证明过还活着：最近一次换发成功在
+// sessionAliveWindow 之内，且之后哨兵没被拒过。
+//
+// 判据的依据：哨兵对死票回 401（Firefox 号关窗 A/B 实测，票一断就 401、救不回来），
+// 能换发出新票说明 Google 那边这个登录会话是活的。Chrome 设备绑定号哨兵一直 401，
+// 永远没有证明，跟没有这个判据时一样。
+func sessionProvenAlive(id int64) bool {
+	psidtsMu.Lock()
+	defer psidtsMu.Unlock()
+	t, ok := psidtsOKAt[id]
+	return ok && time.Since(t) < sessionAliveWindow
 }
 
 // rotate1PSIDTS POST 哨兵 payload，把响应里的 Set-Cookie 合并回完整 cookie 串。

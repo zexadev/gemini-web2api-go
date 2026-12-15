@@ -792,11 +792,44 @@ func updateAccountCookie(id int64, cookie string) {
 }
 
 // markXSRFFailure 记一次取 XSRF（抓 /app）失败：是 cookie 的错才累加失败计数，
-// 断网、出口被拦不记（见 xsrfErrBlamesCookie）。
+// 断网、出口被拦不记（见 xsrfErrBlamesCookie）；跳登录页但会话刚证明过还活着的
+// 也不记（见 loginRedirectWhileAlive）。
 func markXSRFFailure(id int64, err error) {
+	if loginRedirectWhileAlive(id, err) {
+		logf("[cookie] 账号 #%d 抓 /app 跳到登录页，但 %s 内哨兵刚换发过 1PSIDTS，会话还活着，不计失败",
+			id, sessionAliveWindow)
+		return
+	}
 	if xsrfErrBlamesCookie(err) {
 		markAccountResult(id, false, err.Error())
 	}
+}
+
+// loginRedirectWhileAlive 判断这次 /app 失败是不是「跳登录页，但会话刚证明过还活着」。
+//
+// /app 302 到 accounts.google.com 有两种来源：
+//   - cookie 缺 OSID：2026-11-21 实测去掉 OSID 每次都跳 ServiceLogin?osid=1，带上就 200，
+//     是 cookie 的错，要重新导出。
+//   - #144：带着 OSID，同一份 cookie 几秒之内 /app 一次 200 一次 302，同一时段哨兵每轮都
+//     换发出新 1PSIDTS，对话也照常回答。多轮续接路径上甚至是「抓页面失败 → 轮转换发成功
+//     → 再抓还是 302 → 记失败」，刚证明完活着就记它死，三次自动停用。
+//
+// 所以只有带着 OSID、且这个号刚被哨兵证明活着（sessionProvenAlive）时才不算 cookie 的错，
+// 这次照样换号，跟跳 /sorry 一样。缺 OSID 的、没有换发记录的（Chrome 设备绑定号、票真死了）
+// 照旧记失败——302 一律不记的话，真死又恰好表现为 302 的号永远不会被停用。
+//
+// 怎么证伪：有带 OSID 的号哨兵一直换发成功，/app 却一直 302 不恢复、对话也全部失败——
+// 那这种 302 也可能是真失效，这条豁免就错了（这种号在这条判据下不会被自动停用，
+// 只会每次被挑中时白抓一次页面再换号）。
+func loginRedirectWhileAlive(id int64, err error) bool {
+	var se *appPageStatusError
+	if !errors.As(err, &se) || se.MissingOSID {
+		return false
+	}
+	if se.Status < 300 || se.Status >= 400 || !strings.HasPrefix(se.Location, "accounts.google.com") {
+		return false
+	}
+	return sessionProvenAlive(id)
 }
 
 // xsrfErrBlamesCookie 判断取 XSRF（抓 /app）失败是不是 cookie 的错。

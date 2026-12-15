@@ -109,6 +109,37 @@ func TestNote1PSIDTSAttemptSkipsNetworkError(t *testing.T) {
 	}
 }
 
+func forgetSessionProof(id int64) {
+	psidtsMu.Lock()
+	delete(psidtsOKAt, id)
+	psidtsMu.Unlock()
+}
+
+// 只有真换发出新 __Secure-1PSIDTS 才算会话活着的证明；只刷到 SIDCC、429、网络错误都不算，
+// 也不作废已有证明；401/403 作废。
+func TestNote1PSIDTSProof(t *testing.T) {
+	const id int64 = -45
+	t.Cleanup(func() { forgetSessionProof(id) })
+
+	note1PSIDTSProof(id, []string{"__Secure-3PSIDTS", "SIDCC"}, nil)
+	if sessionProvenAlive(id) {
+		t.Fatal("没换发 __Secure-1PSIDTS 不能算证明")
+	}
+	note1PSIDTSProof(id, []string{"__Secure-1PSIDTS", "__Secure-3PSIDTS"}, nil)
+	if !sessionProvenAlive(id) {
+		t.Fatal("换发出 __Secure-1PSIDTS 应记为证明")
+	}
+	note1PSIDTSProof(id, nil, errors.New("RotateCookies 1PSIDTS 返回 HTTP 429: x"))
+	note1PSIDTSProof(id, nil, errors.New("dial tcp timeout"))
+	if !sessionProvenAlive(id) {
+		t.Fatal("429、网络错误说明不了会话死活，不该作废证明")
+	}
+	note1PSIDTSProof(id, nil, errors.New("RotateCookies 1PSIDTS 返回 HTTP 403: x"))
+	if sessionProvenAlive(id) {
+		t.Fatal("哨兵被拒（403）要作废证明")
+	}
+}
+
 func TestUniqueKeepOrder(t *testing.T) {
 	got := uniqueKeepOrder([]string{"SIDCC", "__Secure-1PSIDTS", "SIDCC", "", "__Secure-1PSIDTS"})
 	if strings.Join(got, ",") != "SIDCC,__Secure-1PSIDTS" {
