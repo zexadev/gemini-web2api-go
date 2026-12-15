@@ -373,7 +373,7 @@ func fetchRotateParams(cookie, proxyURL string) (string, time.Duration, []string
 // rotateGet 取轮转页。它在浏览器里是个 iframe 导航，所以 sec-fetch 那组跟普通
 // XHR 完全不同（dest=iframe / mode=navigate / site=same-site），别套用默认值。
 func rotateGet(url, cookie, proxyURL string) (int, []string, []byte, error) {
-	return rotateDo("GET", url, map[string]string{
+	return rotateTransport("GET", url, map[string]string{
 		"Cookie":                    cookie,
 		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
 		"Referer":                   "https://gemini.google.com/",
@@ -404,8 +404,11 @@ func rotatePostHeaders() map[string]string {
 
 func rotatePost(url string, headers map[string]string, body []byte, proxyURL string) (
 	int, []string, []byte, error) {
-	return rotateDo("POST", url, headers, body, proxyURL)
+	return rotateTransport("POST", url, headers, body, proxyURL)
 }
+
+// rotateTransport 是保活两条请求实际走的发送函数，测试换成假的上游，不碰网络。
+var rotateTransport = rotateDo
 
 // rotateDo 走跟正式请求同一个出口：保活从别的 IP 发，等于告诉上游这个会话在两处活动。
 //
