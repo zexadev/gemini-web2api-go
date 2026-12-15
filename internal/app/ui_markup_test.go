@@ -363,3 +363,60 @@ func TestStripActionCardPlaceholder(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// #130 的图表：2026-12-15 实测原文（老协议，4 Hydrogen）。
+const uiChartText = `London dominates the UK's urban hierarchy.
+
+<TemplateWidget header_title="Largest UK cities" hide_header="true" templateName="component_library" component_placeholder_id="im_3fed4ff8a1a5a1e7">
+` + "```" + `json
+{"v": 1, "recipe": "ranking_bars", "children": [{"type": "heading", "title": "Five Largest Cities in the UK", "subtitle": "Core built-up area populations (2026 estimates)"}, {"type": "stack", "gap": "s", "children": [{"type": "progress", "label": "1. London", "value": 9.15, "max": 9.15, "value_label": "9.15M"}, {"type": "progress", "label": "2. Birmingham", "value": 1.18, "max": 9.15, "value_label": "1.18M"}, {"type": "progress", "label": "3. Glasgow", "value": 0.69, "max": 9.15, "value_label": "688K"}, {"type": "progress", "label": "4. Leeds", "value": 0.58, "max": 9.15, "value_label": "579K"}, {"type": "progress", "label": "5. Edinburgh", "value": 0.54, "max": 9.15, "value_label": "543K"}]}, {"type": "text", "text": "World Population Review 2026 built-up area figures.", "tone": "muted"}]}
+` + "```" + `
+</TemplateWidget>
+
+UK city rankings shift depending on which statistical boundary is used.`
+
+const uiChartWant = `London dominates the UK's urban hierarchy.
+
+**Five Largest Cities in the UK**
+
+*Core built-up area populations (2026 estimates)*
+
+1. London — 9.15M
+2. Birmingham — 1.18M
+3. Glasgow — 688K
+4. Leeds — 579K
+5. Edinburgh — 543K
+
+*World Population Review 2026 built-up area figures.*
+
+UK city rankings shift depending on which statistical boundary is used.`
+
+// component_library 转 Markdown，hide_header="true" 时不再输出 header_title；流式每步是最终输出的前缀。
+func TestRenderUIComponentLibrary(t *testing.T) {
+	final := renderUIMarkup(uiChartText, uiFrameData{}, true)
+	if final != uiChartWant {
+		t.Fatalf("got:\n%s", final)
+	}
+	for i := 1; i <= len(uiChartText); i++ {
+		got := renderUIMarkup(uiChartText[:i], uiFrameData{}, false)
+		if !strings.HasPrefix(final, got) {
+			t.Fatalf("前 %d 字节的输出不是最终输出的前缀:\n%s", i, got)
+		}
+	}
+}
+
+// 出现不认识的节点类型就整块原样输出（标题 + 原 JSON），不丢内容；没有 hide_header 时标题照留。
+func TestRenderUIComponentLibraryUnknownKept(t *testing.T) {
+	js := `{"v":1,"children":[{"type":"heading","title":"T"},{"type":"line_chart","series":[1,2]}]}`
+	in := "<TemplateWidget header_title=\"H\" hide_header=\"true\" templateName=\"component_library\">\n```json\n" + js + "\n```\n</TemplateWidget>"
+	want := "**H**\n\n```json\n" + js + "\n```"
+	if got := renderUIMarkup(in, uiFrameData{}, true); got != want {
+		t.Fatalf("got:\n%s", got)
+	}
+	ok := `{"v":1,"children":[{"type":"stack","children":[{"type":"progress","label":"A","value":2.5},{"type":"progress","label":"B *x*","value_label":"3"}]},{"type":"text","text":"plain"}]}`
+	in = "<TemplateWidget header_title=\"H\" templateName=\"component_library\">\n```json\n" + ok + "\n```\n</TemplateWidget>"
+	want = "**H**\n\n- A — 2.5\n- B *x* — 3\n\nplain"
+	if got := renderUIMarkup(in, uiFrameData{}, true); got != want {
+		t.Fatalf("got:\n%q", got)
+	}
+}

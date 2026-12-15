@@ -18,6 +18,7 @@ import (
 //	<ElicitationsGroup message=…><Elicitation label=… query=…/>…</ElicitationsGroup>  追问建议
 //	<FollowUp label=… query=…/>                                         单条追问
 //	<TemplateWidget header_title=… templateName="checklist">```json …```</TemplateWidget>  清单
+//	<TemplateWidget hide_header="true" templateName="component_library">```json 组件树```</TemplateWidget>  排行图等（#130）
 //	<Timeline><TimelineEvent title=… time=…>正文</TimelineEvent>…</Timeline>  时间线（#139）
 //	<Image alt=… caption=… src="image_agent_tag_N"/>                    搜来的网页图片（#130）
 //	<Image alt=… src="image_generation_content/N"/>                      生图的占位（#123）
@@ -490,7 +491,103 @@ func renderUITemplate(attrs map[string]string, body []string) string {
 			return head + strings.TrimRight(b.String(), "\n")
 		}
 	}
+	if attrs["templateName"] == "component_library" {
+		js := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(raw, "```json"), "```"), "```")
+		if md, ok := renderUIComponents(js); ok {
+			if attrs["hide_header"] == "true" {
+				head = "" // 网页上不显示它，组件树自己的 heading 就是标题
+			}
+			return head + md
+		}
+	}
 	return strings.TrimSpace(head + raw)
+}
+
+// uiComponent 是 component_library 组件树里的一个节点，字段取自实测。
+type uiComponent struct {
+	Type       string        `json:"type"`
+	Title      string        `json:"title"`
+	Subtitle   string        `json:"subtitle"`
+	Text       string        `json:"text"`
+	Tone       string        `json:"tone"`
+	Label      string        `json:"label"`
+	Value      *float64      `json:"value"`
+	ValueLabel string        `json:"value_label"`
+	Children   []uiComponent `json:"children"`
+}
+
+var uiNumberedLabelRe = regexp.MustCompile(`^\d+\.\s`)
+
+// renderUIComponents 把 component_library 模板（网页上画成排行条形图等，#130）转成 Markdown。
+//
+// 2026-12-15 实测两次都是 {"v":1,"recipe":"ranking_bars","children":[heading, stack[progress…], text]}：
+// heading 转粗体标题 + 斜体副标题，progress 转列表项「标签 — 数值」，text 转段落（muted 用斜体），
+// stack 按顺序展开。只要出现别的节点类型就返回 false，整块按原样输出（标题 + 原 JSON），不丢内容。
+func renderUIComponents(js string) (string, bool) {
+	var root uiComponent
+	if json.Unmarshal([]byte(js), &root) != nil || len(root.Children) == 0 {
+		return "", false
+	}
+	var blocks []string
+	if !renderUIComponentNodes(root.Children, &blocks) || len(blocks) == 0 {
+		return "", false
+	}
+	return strings.Join(blocks, "\n\n"), true
+}
+
+func renderUIComponentNodes(nodes []uiComponent, blocks *[]string) bool {
+	var items []string // 连续的 progress 收成一个列表
+	flush := func() {
+		if len(items) > 0 {
+			*blocks = append(*blocks, strings.Join(items, "\n"))
+			items = nil
+		}
+	}
+	for _, n := range nodes {
+		switch n.Type {
+		case "heading":
+			flush()
+			if n.Title != "" {
+				*blocks = append(*blocks, "**"+mdEscape(n.Title)+"**")
+			}
+			if n.Subtitle != "" {
+				*blocks = append(*blocks, "*"+mdEscape(n.Subtitle)+"*")
+			}
+		case "progress":
+			v := n.ValueLabel
+			if v == "" && n.Value != nil {
+				v = strconv.FormatFloat(*n.Value, 'f', -1, 64)
+			}
+			item := n.Label
+			if v != "" {
+				item += " — " + v
+			}
+			// 标签自带「1. 」序号的直接当有序列表，再套「- 」会变成嵌套列表
+			if !uiNumberedLabelRe.MatchString(item) {
+				item = "- " + item
+			}
+			items = append(items, item)
+		case "text":
+			flush()
+			if n.Text == "" {
+				continue
+			}
+			if n.Tone == "muted" {
+				*blocks = append(*blocks, "*"+mdEscape(n.Text)+"*")
+			} else {
+				*blocks = append(*blocks, n.Text)
+			}
+		case "stack":
+			flush()
+			if !renderUIComponentNodes(n.Children, blocks) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	flush()
+	return true
 }
 
 // dedent 去掉各行共同的前导空白。
