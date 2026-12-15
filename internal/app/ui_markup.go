@@ -18,6 +18,7 @@ import (
 //	<ElicitationsGroup message=…><Elicitation label=… query=…/>…</ElicitationsGroup>  追问建议
 //	<FollowUp label=… query=…/>                                         单条追问
 //	<TemplateWidget header_title=… templateName="checklist">```json …```</TemplateWidget>  清单
+//	<Timeline><TimelineEvent title=… time=…>正文</TimelineEvent>…</Timeline>  时间线（#139）
 //
 // 匿名和登录态都会出，模型头下标 8 的旗标怎么填都关不掉，只能在这边转成 Markdown，
 // 否则客户端看到的是一堆裸标签。视频的标题/链接不在标签里，在同一帧的
@@ -32,7 +33,7 @@ type uiVideo struct {
 
 var uiBlockTags = map[string]bool{
 	"Sequence": true, "Steps": true, "Carousel": true, "ElicitationsGroup": true,
-	"FollowUp": true, "TemplateWidget": true,
+	"FollowUp": true, "TemplateWidget": true, "Timeline": true,
 }
 
 var (
@@ -203,6 +204,8 @@ func uiBlockWellFormed(name, open string, body []string) bool {
 		}
 	case "Sequence", "Steps":
 		return uiChildrenWellFormed(body, "Step")
+	case "Timeline":
+		return uiChildrenWellFormed(body, "TimelineEvent")
 	}
 	return true
 }
@@ -273,8 +276,34 @@ func renderUIBlock(name string, attrs map[string]string, body []string, videos [
 		return attrs["label"]
 	case "TemplateWidget":
 		return renderUITemplate(attrs, body)
+	case "Timeline":
+		return renderUITimeline(body)
 	}
 	return ""
+}
+
+// renderUITimeline 把 <TimelineEvent> 渲染成列表项：粗体标题，时间单独一行用斜体（时间线里
+// 日期是主信息，不像步骤的 subtitle 那样接在标题后面），正文缩进放在下面。
+func renderUITimeline(body []string) string {
+	var parts []string
+	for _, it := range uiChildItems(body, "TimelineEvent") {
+		item := "- **" + it.attrs["title"] + "**"
+		if tm := it.attrs["time"]; tm != "" {
+			item += "\n  *" + tm + "*"
+		}
+		if c := strings.TrimSpace(dedent(it.content)); c != "" {
+			// 正文缩进两格，留在列表项里；空行不加缩进
+			lines := strings.Split(c, "\n")
+			for i, l := range lines {
+				if strings.TrimSpace(l) != "" {
+					lines[i] = "  " + l
+				}
+			}
+			item += "\n\n" + strings.Join(lines, "\n")
+		}
+		parts = append(parts, item)
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // renderUISequence 把 <Step> 渲染成带序号的粗体小标题 + 正文。

@@ -170,3 +170,40 @@ func TestRenderUIMarkupSteps(t *testing.T) {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}
 }
+
+// #139：<Timeline>/<TimelineEvent> 时间线。样本取自提报人贴的真实回复（节选）。
+func TestRenderUIMarkupTimeline(t *testing.T) {
+	in := "Note that the school week runs **Sunday to Thursday**.\n\n<Timeline>\n" +
+		"<TimelineEvent title=\"Term 2 starts (Winter Term)\" time=\"4 January 2027\">\n" +
+		"Students return after the winter break.\nRamadan runs from 8 February to 4 March.\n" +
+		"</TimelineEvent>\n" +
+		"<TimelineEvent title=\"Spring Term Break\" time=\"7 – 16 March 2027\">\n" +
+		"Ten-day break between Term 2 and Term 3.\n" +
+		"</TimelineEvent>\n" +
+		"<TimelineEvent title=\"Last day &amp; prizegiving\"/>\n" +
+		"</Timeline>\n\nAfter."
+	want := "Note that the school week runs **Sunday to Thursday**.\n\n" +
+		"- **Term 2 starts (Winter Term)**\n  *4 January 2027*\n\n" +
+		"  Students return after the winter break.\n  Ramadan runs from 8 February to 4 March.\n\n" +
+		"- **Spring Term Break**\n  *7 – 16 March 2027*\n\n" +
+		"  Ten-day break between Term 2 and Term 3.\n\n" +
+		"- **Last day & prizegiving**\n\nAfter."
+	if got := renderUIMarkup(in, nil, true); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+
+	// 流式：每一步都是最终输出的前缀，不漏标签
+	final := renderUIMarkup(in, nil, true)
+	for i := 1; i <= len(in); i++ {
+		got := renderUIMarkup(in[:i], nil, false)
+		if !strings.HasPrefix(final, got) || strings.Contains(got, "<Timeline") {
+			t.Fatalf("前 %d 字节: %q", i, got)
+		}
+	}
+
+	// 结构不对（事件之外夹了正文）原样保留
+	bad := "<Timeline>\n<TimelineEvent title=\"a\" time=\"b\">\nx\n</TimelineEvent>\nstray text\n</Timeline>"
+	if got := renderUIMarkup(bad, nil, true); got != bad {
+		t.Fatalf("残缺块应原样保留: %q", got)
+	}
+}
