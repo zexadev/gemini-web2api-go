@@ -567,6 +567,8 @@ An account's "failure count" and "last success" columns update automatically. On
 
 Note that "last success" only means a request involving this cookie succeeded; it does **not** prove the cookie is still valid. An expired cookie doesn't error — Gemini just treats you as anonymous. Use the **Check** button in the list to tell "still signed in" from "expired/invalid" without spending a real conversation on it.
 
+With many accounts, use **Check all** in the header: it fetches the page once for every account (disabled ones too), several at a time, still within the per-IP concurrency limit, without sending a conversation or using quota. Each account comes back valid, dead, or inconclusive (network error or blocked exit, which says nothing about the account). **Delete dead** removes only accounts that were disabled automatically, and accounts a check found dead that have not succeeded since; it lists them for confirmation first. Accounts you disabled yourself and inconclusive ones are never deleted. The admin endpoints are `POST /admin/api/cookies/check-all` and `GET` / `POST /admin/api/cookies/dead`.
+
 **Cookies renew themselves.** Two things run together:
 
 - Nearly every upstream response refreshes `SIDCC` / `__Secure-1PSIDCC` / `__Secure-3PSIDCC` via `Set-Cookie`, and we merge those back into the account.
