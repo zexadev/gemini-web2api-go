@@ -202,23 +202,55 @@ func uiBlockWellFormed(name, open string, body []string) bool {
 			}
 		}
 	case "Sequence", "Steps":
-		inStep := false
-		for _, l := range body {
-			t := strings.TrimSpace(l)
-			switch {
-			case inStep && t == "</Step>":
-				inStep = false
-			case inStep:
-			case strings.HasPrefix(t, "<Step") && strings.HasSuffix(t, "/>"):
-			case strings.HasPrefix(t, "<Step") && strings.HasSuffix(t, ">"):
-				inStep = true
-			case t != "":
-				return false
-			}
-		}
-		return !inStep
+		return uiChildrenWellFormed(body, "Step")
 	}
 	return true
+}
+
+// uiChildrenWellFormed 校验容器体：<child …/> 或 <child …>…</child> 之外只能是空行。
+func uiChildrenWellFormed(body []string, child string) bool {
+	open, closeTag := "<"+child, "</"+child+">"
+	inChild := false
+	for _, l := range body {
+		t := strings.TrimSpace(l)
+		switch {
+		case inChild && t == closeTag:
+			inChild = false
+		case inChild:
+		case strings.HasPrefix(t, open) && strings.HasSuffix(t, "/>"):
+		case strings.HasPrefix(t, open) && strings.HasSuffix(t, ">"):
+			inChild = true
+		case t != "":
+			return false
+		}
+	}
+	return !inChild
+}
+
+// uiChild 是容器里的一个子组件：开标签上的属性 + 标签之间的正文行。
+type uiChild struct {
+	attrs   map[string]string
+	content []string
+}
+
+// uiChildItems 按顺序取出容器体里的 <child> 子组件，跳过别的行。
+func uiChildItems(body []string, child string) []uiChild {
+	open, closeTag := "<"+child, "</"+child+">"
+	var items []uiChild
+	for i := 0; i < len(body); i++ {
+		t := strings.TrimSpace(body[i])
+		if !strings.HasPrefix(t, open) {
+			continue
+		}
+		it := uiChild{attrs: uiAttrs(t)}
+		if !strings.HasSuffix(t, "/>") {
+			for i++; i < len(body) && strings.TrimSpace(body[i]) != closeTag; i++ {
+				it.content = append(it.content, body[i])
+			}
+		}
+		items = append(items, it)
+	}
+	return items
 }
 
 func renderUIBlock(name string, attrs map[string]string, body []string, videos [][]uiVideo) string {
@@ -248,25 +280,13 @@ func renderUIBlock(name string, attrs map[string]string, body []string, videos [
 // renderUISequence 把 <Step> 渲染成带序号的粗体小标题 + 正文。
 func renderUISequence(body []string) string {
 	var parts []string
-	n := 0
-	for i := 0; i < len(body); i++ {
-		t := strings.TrimSpace(body[i])
-		if !strings.HasPrefix(t, "<Step") {
-			continue
-		}
-		a := uiAttrs(t)
-		var content []string
-		if !strings.HasSuffix(t, "/>") {
-			for i++; i < len(body) && strings.TrimSpace(body[i]) != "</Step>"; i++ {
-				content = append(content, body[i])
-			}
-		}
-		n++
-		head := "**" + strconv.Itoa(n) + ". " + a["title"] + "**"
+	for i, it := range uiChildItems(body, "Step") {
+		a := it.attrs
+		head := "**" + strconv.Itoa(i+1) + ". " + a["title"] + "**"
 		if a["subtitle"] != "" {
 			head += " — " + a["subtitle"]
 		}
-		if c := strings.TrimSpace(dedent(content)); c != "" {
+		if c := strings.TrimSpace(dedent(it.content)); c != "" {
 			head += "\n\n" + c
 		}
 		parts = append(parts, head)
