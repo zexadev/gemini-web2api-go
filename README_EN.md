@@ -84,6 +84,7 @@ The projects most often compared with this one are the Python [Sophomoresty/gemi
   - failed jobs say why at once: `video_quota_exhausted` (every account's video budget is used up, see below) and `video_refused: <Gemini's reply>` (Gemini answered with text instead of a video)
   - video quota routing: an account whose video budget runs out is skipped for new videos until it resets, and a job that lands on one moves to the next account inside the same job. When every account is cooling down, `POST /v1/videos` answers `429` with `code: video_quota_exhausted` and `Retry-After`, and a running job fails with `retry_after=N` (seconds until the first reset)
   - `GET /admin/api/video-quota` (admin): per-account video usage in the rolling 5-hour window, status and reset time, read from each account's own Gemini history (read-only; Google's own reset time when a refusal carries it, otherwise first video + 5 h). Each refresh costs about 2 + N upstream requests per account (N = conversations updated in the last few hours; unchanged ones are cached), sent through the proxy pool and counted against the per-IP budget, so don't poll it. With `temporary_chat` or `auto_delete_conversation` on, videos made through this proxy aren't in the history and are undercounted (the response carries a `history_incomplete` note)
+  - `GET /admin/api/quota` (admin): the real quota each enabled account sees on the web usage page (gemini.google.com/usage), as reported by Google (rpc `jSf9Qc`). Buckets with `window` `5h` / `weekly` carry remaining, capacity, used ratio / percent and reset time; `overage_credits` is the AI credits balance usable once those run out (balance only), and kinds not seen yet are `unknown`; these two carry only the remaining value and the raw bucket in `raw`. Google reports no usage for Workspace accounts: `tier` is `-1` with an `error`. Queried live on every call (no cache, 1 upstream request per account, through the proxy pool and counted against the per-IP budget); if one account fails, only that account carries an `error`
 - Real incremental streaming: every upstream frame is forwarded as a delta, on `/v1/chat/completions`, `/v1/responses` and requests with `tools` alike (a tool-call block is sent once complete)
 - Bearer token / `x-api-key` / `x-goog-api-key` auth; the key can be rotated from the panel
 - `usage` computed with tiktoken; `reasoning_tokens` counted separately, not folded
@@ -689,6 +690,7 @@ internal/app/              everything else
   videos.go                /v1/videos async video jobs
   video_cooldown.go        cooldown for accounts out of video quota + switching accounts within a job
   video_quota.go           /admin/api/video-quota: per-account video usage read from history
+  quota.go                 /admin/api/quota: per-account quota from the web usage page (jSf9Qc)
   mcp.go                   MCP server (/mcp): web_search and other tools
   mcp_media.go             MCP media tools: image / music / video
   sse.go                   SSE writer (lazy header, so early failures still return 502 JSON)
