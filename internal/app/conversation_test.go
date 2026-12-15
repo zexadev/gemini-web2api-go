@@ -518,3 +518,67 @@ func TestParseConvIDsCandidateInWrappedPayload(t *testing.T) {
 		t.Fatalf("got %q, %q, %q", cid, rid, rcid)
 	}
 }
+
+func TestCallGeminiConvRetriesUnparseableToolCallOnceAndSucceeds(t *testing.T) {
+	resetConversationTestState(t)
+	mc := Models["gemini-4-neon-thinking"]
+	tools := []map[string]interface{}{{"type": "function", "function": map[string]interface{}{"name": "eval"}}}
+	var prompts []string
+	stubConversationTestTurn(t, func(prompt string, _ ModelConfig, st *convState) (*StreamResult, error) {
+		prompts = append(prompts, prompt)
+		st.cid = "conv-repair-ok"
+		st.turn++
+		if len(prompts) == 1 {
+			return &StreamResult{
+				Raw:              conversationTestRaw(t, "```tool_call\n{\"name\":\"eval\",\"arguments\":{\"code\":\"a\"%\"b\"}}\n```"),
+				Reasoning:        "thinking...",
+				EmittedReasoning: "thinking...",
+				TotalMs:          1200,
+			}, nil
+		}
+		return &StreamResult{
+			Raw:     conversationTestRaw(t, "```tool_call\n{\"name\":\"eval\",\"arguments\":{\"code\":\"ok\"}}\n```"),
+			TotalMs: 800,
+		}, nil
+	})
+	msgs := []map[string]interface{}{{"role": "user", "content": "run eval"}}
+	text, calls, res, err := callGeminiConv(msgs, mc, tools, "auto", nil, nil)
+	if err != nil {
+		t.Fatalf("expected retry to succeed, got err=%v", err)
+	}
+	if len(prompts) != 2 {
+		t.Fatalf("expected 2 upstream turns, got %d", len(prompts))
+	}
+	if !strings.Contains(prompts[1], "not valid JSON") {
+		t.Fatalf("expected repair prompt to describe JSON error, got %q", prompts[1])
+	}
+	if text != "" || len(calls) != 1 || calls[0].Function.Name != "eval" {
+		t.Fatalf("unexpected result: text=%q calls=%+v", text, calls)
+	}
+	if res.EmittedReasoning != "thinking..." || res.Reasoning != "thinking..." || res.TotalMs != 2000 {
+		t.Fatalf("expected reasoning and TotalMs preserved, got %+v", res)
+	}
+}
+
+func TestCallGeminiConvRetriesUnparseableToolCallOnceThenFails(t *testing.T) {
+	resetConversationTestState(t)
+	mc := Models["gemini-4-neon-thinking"]
+	tools := []map[string]interface{}{{"type": "function", "function": map[string]interface{}{"name": "eval"}}}
+	callsCount := 0
+	stubConversationTestTurn(t, func(_ string, _ ModelConfig, st *convState) (*StreamResult, error) {
+		callsCount++
+		st.cid = "conv-repair-fail"
+		st.turn++
+		return &StreamResult{
+			Raw: conversationTestRaw(t, "```tool_call\n{\"name\":\"eval\",\"arguments\":{\"code\":\"a\"%\"b\"}}\n```"),
+		}, nil
+	})
+	msgs := []map[string]interface{}{{"role": "user", "content": "run eval"}}
+	_, _, _, err := callGeminiConv(msgs, mc, tools, "auto", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "unparseable tool_call block") {
+		t.Fatalf("expected unparseable tool_call block error, got %v", err)
+	}
+	if callsCount != 2 {
+		t.Fatalf("expected exactly 1 retry (2 total turns), got %d", callsCount)
+	}
+}
