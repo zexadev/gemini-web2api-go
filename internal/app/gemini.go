@@ -450,8 +450,9 @@ func releaseSlot(proxyID int64) {
 //
 // 上游每帧带的是**到目前为止的全文**，不是新增部分，所以要跟已发出的做前缀
 // 比对。帧之间偶尔不满足前缀关系（模型改写、或 clean 掉的 artifact 落在边界
-// 上），这时宁可跳过也不能发——发了就等于把重复内容推给客户端，而已发出的
-// 内容收不回来。漏掉的部分由调用方在结束时用 remainingText 补齐。
+// 上）。已发出的内容收不回来，所以用 resyncOffset 在新帧里找到旧版那段对应的
+// 结尾，从那里接着发：客户端只差改写的那几个字，后面不丢也不重复（#135 #137）。
+// 之后 emitted 记新帧全文，后续帧照常前缀比对；收尾由调用方用 remainingText 补齐。
 //
 // 已知的一种改写：上游吐 URL 途中先把半截包成 `[http://10.9](http://10.9)`，下一帧
 // 再改成完整链接（#111）。半截链接一旦发出，之后每帧都对不上前缀，整段正文被丢掉。
@@ -459,7 +460,7 @@ func releaseSlot(proxyID int64) {
 // 字符到了再发；回复真以 URL 结尾的，由收尾的 remainingOf 补发。
 type deltaTracker struct {
 	emitted  string
-	diverged bool // 已记过一次前缀失配，避免每帧刷日志
+	diverged bool // 出现过前缀失配（测试和排查用）
 }
 
 var (
@@ -481,21 +482,20 @@ func trimUnstableTrailingLink(s string) string {
 	return s
 }
 
-// Push 吃进一帧的累积全文，返回相对上一次的增量；没有新增或无法安全 diff 时返回 ""。
-// 前缀失配时不猜续发点（猜错会给客户端发重复或缺字的内容），只记一条日志：位置和长度
-// 够判断是哪种改写，不含正文。
+// Push 吃进一帧的累积全文，返回相对上一次的增量；没有新增时返回 ""。
+// 前缀失配时从对齐点续发，记一条日志：位置和长度够判断是哪种改写，不含正文。
 func (d *deltaTracker) Push(fullText string) string {
 	safe := trimUnstableTrailingLink(cleanGeminiText(fullText))
 	if len(safe) <= len(d.emitted) {
 		return ""
 	}
 	if !strings.HasPrefix(safe, d.emitted) {
-		if !d.diverged {
-			d.diverged = true
-			logf("[stream] 上游改写了已发出的正文，之后的增量无法安全转发：已发 %d 字节，新帧 %d 字节，公共前缀 %d 字节",
-				len(d.emitted), len(safe), commonPrefixLen(safe, d.emitted))
-		}
-		return ""
+		d.diverged = true
+		resume, cp, cost := resyncOffset(d.emitted, safe)
+		logf("[stream] 上游改写了已发出的正文，从对齐点续发：已发 %d 字节，新帧 %d 字节，公共前缀 %d 字节，续发点 %d，对齐代价 %d",
+			len(d.emitted), len(safe), cp, resume, cost)
+		d.emitted = safe
+		return safe[resume:]
 	}
 	delta := safe[len(d.emitted):]
 	d.emitted = safe

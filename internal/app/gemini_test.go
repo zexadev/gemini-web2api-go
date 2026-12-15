@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 )
 
 // 确认每个模型名解析出的 hex id 和 header 值正确。
@@ -207,14 +208,6 @@ func TestDeltaTrackerAccumulates(t *testing.T) {
 	if extra := d.Push("Transformer"); extra != "" {
 		t.Errorf("更短的帧不该产生增量, got %q", extra)
 	}
-	// 前缀对不上时跳过，emitted 保持不变
-	before := d.emitted
-	if extra := d.Push("完全不同的一段文本，比原来的还要长很多很多很多很多"); extra != "" {
-		t.Errorf("非前缀帧不该产生增量, got %q", extra)
-	}
-	if d.emitted != before {
-		t.Errorf("非前缀帧不该改动 emitted")
-	}
 
 	// remainingText 负责补齐 tracker 跳过的尾巴
 	full := want + "补充的尾巴"
@@ -225,9 +218,56 @@ func TestDeltaTrackerAccumulates(t *testing.T) {
 	if r := remainingText(full, &StreamResult{}); r != full {
 		t.Errorf("Emitted 为空时应返回全文")
 	}
-	// 前缀对不上时不补发，避免重复
+	// 最终正文比已发的还短、又对不上：没有可续发的
 	if r := remainingText("另一段内容", &StreamResult{Emitted: d.emitted}); r != "" {
-		t.Errorf("前缀对不上时不该补发, got %q", r)
+		t.Errorf("没有可续发的尾巴, got %q", r)
+	}
+}
+
+// #137：上游把已发出的末尾 2 字节改写了（`x. ` → `x.`），之后的正文必须照常转发。
+// #135：改写了已发的 61 字节、后面还有 1200 多字节。旧逻辑两例都整段丢掉后文。
+func TestDeltaTrackerResyncAfterRewrite(t *testing.T) {
+	tail := strings.Repeat("后面还有很长的正文，客户端必须全部收到。", 40)
+	cases := []struct{ name, before, after string }{
+		{"#137 末尾两字节", "第一步运行 `x. `", "第一步运行 `x.` 然后看输出。\n" + tail},
+		{"#135 改写一段", "## 结论\n\n- **A** 方案可行，原因是 a、b、c。\n- **B** 方案不行", "## 结论\n\n- **A 方案**可行，原因有三：a、b、c。\n- **B 方案**不行，因为 d。\n" + tail},
+		{"中文改写", "模型回答：这是第一版说法，", "模型回答：这是改过的说法，接着写下去。" + tail},
+	}
+	for _, c := range cases {
+		d := &deltaTracker{}
+		got := d.Push(c.before)
+		got += d.Push(c.after)
+		got += remainingOf(c.after+"收尾。", d.emitted)
+		if !d.diverged {
+			t.Errorf("%s: 应记为失配", c.name)
+		}
+		if !strings.HasSuffix(got, tail+"收尾。") {
+			t.Errorf("%s: 后文丢了，客户端收到 %d 字节：%q", c.name, len(got), got[:min(len(got), 200)])
+		}
+		if strings.Count(got, "后面还有很长的正文") != 40 {
+			t.Errorf("%s: 后文重复或缺失", c.name)
+		}
+	}
+
+	// 收尾才发现失配（中途没有帧暴露改写）：同样从对齐点补发
+	sent := "已发出的半句话 `y. `"
+	final := "已发出的半句话 `y.` 完整的结尾。"
+	if r := remainingOf(final, sent); r != " 完整的结尾。" {
+		t.Errorf("收尾续发 = %q", r)
+	}
+
+	// 改写段很长时走尾部锚点：闸门实际发出的文本里含旧版本，后面又续了新文本
+	old := strings.Repeat("旧", 600)
+	shared := strings.Repeat("共同的后文", 10)
+	sent = "开头" + old + shared
+	final = "开头" + strings.Repeat("新", 600) + shared + "再往后。"
+	if r := remainingOf(final, sent); r != "再往后。" {
+		t.Errorf("锚点续发 = %q", r)
+	}
+
+	// 多字节字符中间失配，续发点必须落在字符边界上
+	if r := remainingOf("测试中文", "测试日文"); !utf8.ValidString(r) {
+		t.Errorf("续发切坏了 UTF-8: %q", r)
 	}
 }
 
@@ -582,11 +622,11 @@ func TestDeltaTrackerAutoLinkRewriteNoTruncation(t *testing.T) {
 		t.Errorf("稳定的 URL 不该被扣住: emitted=%q", d.emitted)
 	}
 
-	// 真的改写了已发内容：不猜续发点，返回空并标记
+	// 真的改写了已发内容：从对齐点续发，后文不丢
 	d = &deltaTracker{}
 	d.Push("第一段正文。")
-	if got := d.Push("第一版改写过的正文，后面还有。"); got != "" || !d.diverged {
-		t.Errorf("前缀失配应返回空并记录: got=%q diverged=%v", got, d.diverged)
+	if got := d.Push("第一版改写过的正文，后面还有。"); !strings.HasSuffix(got, "后面还有。") || !d.diverged {
+		t.Errorf("前缀失配应续发后文并记录: got=%q diverged=%v", got, d.diverged)
 	}
 }
 

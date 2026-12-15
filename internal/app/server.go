@@ -474,10 +474,12 @@ func remainingOf(full, emitted string) string {
 	if strings.HasPrefix(full, emitted) {
 		return full[len(emitted):]
 	}
-	// 前缀对不上（上游中途改写过），已发的收不回，不再补发以免重复。
-	logf("[stream] 收尾补发放弃：已发内容不是最终正文的前缀（已发 %d 字节，最终 %d 字节，公共前缀 %d 字节）",
-		len(emitted), len(full), commonPrefixLen(full, emitted))
-	return ""
+	// 前缀对不上（上游中途改写过）：已发的收不回，从对齐点接着补发，只差改写那几个字，
+	// 不整段丢（#135）。
+	resume, cp, cost := resyncOffset(emitted, full)
+	logf("[stream] 收尾：已发内容不是最终正文的前缀，从对齐点续发（已发 %d 字节，最终 %d 字节，公共前缀 %d 字节，续发点 %d，对齐代价 %d）",
+		len(emitted), len(full), cp, resume, cost)
+	return full[resume:]
 }
 
 // handleResponses implements OpenAI's /v1/responses (Codex CLI format).
