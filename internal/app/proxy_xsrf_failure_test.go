@@ -6,14 +6,14 @@ import (
 	"testing"
 )
 
-// withDeadProxies 装 n 个出口，地址都是 127.0.0.1:1（真发请求立刻连不上），返回它们的 id。
+// withDeadProxies 装 n 个出口，地址是 127.0.0.1 的 1、2、3… 号端口（真发请求立刻连不上），返回它们的 id。
 func withDeadProxies(t *testing.T, strict bool, n int) []int64 {
 	t.Helper()
 	ids := make([]int64, n)
 	list := make([]Proxy, n)
 	for i := range ids {
 		ids[i] = int64(99913200 + i + 1)
-		list[i] = Proxy{ID: ids[i], Name: fmt.Sprintf("P%d", i+1), URL: "http://127.0.0.1:1", Enabled: true}
+		list[i] = Proxy{ID: ids[i], Name: fmt.Sprintf("P%d", i+1), URL: fmt.Sprintf("http://127.0.0.1:%d", i+1), Enabled: true}
 	}
 	proxyMu.Lock()
 	old := proxyCache

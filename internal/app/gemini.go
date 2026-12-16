@@ -670,7 +670,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		return attrib(slotErr)
 	}
 	picked = p
-	defer releaseSlot(picked.ID) // picked.ID=0 表示直连 slot
+	// 严格绑定下取 XSRF 换号时会连出口一起换（见下面挑号循环），所以按退出时的 picked 释放。
+	defer func() { releaseSlot(picked.ID) }() // picked.ID=0 表示直连 slot
 
 	// picked.URL 为空 = 直连 slot。代理只有代理池一个入口，没有别的兜底出口了
 	// （原来那个「静态代理」字段已并进池子，见 seedProxiesFromConfig）。
@@ -681,7 +682,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	// 最多试 maxCookieTries 个。不这么做的话，池子里 2 个号坏 1 个就会让大约一半
 	// 请求挂掉，而每次失败看起来都像上游的问题，用户只会觉得"成功率莫名很低"。
 	//
-	// 换号**不换出口**：出口已经按第一个号的绑定选定了，同一个请求里再换出口没道理。
+	// 默认换号**不换出口**：出口已经按第一个号的绑定选定了，同一个请求里再换出口没道理。
+	// 严格绑定例外：绑在别的出口上的号不能借用这个出口，它自己的出口有空位就连号带出口
+	// 一起换；否则三个号各绑一个出口时，第一个号的出口一断，整个请求一个号都换不了（#132）。
 	cookieStr, sapisid, xsrfToken := "", "", ""
 	authUser := 0 // 最终用上的那个号的账号序号（/u/N），匿名为 0
 	var lastCookieErr error
@@ -749,11 +752,28 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		for id := range tried {
 			next[id] = true
 		}
-		// 严格绑定：出口已经定了，绑在别的出口上的号不能借用这个出口。这个判断放进挑号里，
-		// 不收的号不会被记成刚用过（见 pickCookieAccountWhere）。取不到时返回 nil，循环自然结束。
+		// 严格绑定：绑在别的出口上的号不能借用当前出口，要用就得拿到它自己出口的 slot，
+		// 拿不到（满了 / 冷却中）就跳过。这个判断放进挑号里，跳过的号不会被记成刚用过
+		// （见 pickCookieAccountWhere）。取不到时返回 nil，循环自然结束。
+		var moved Proxy
+		movedOK := false
 		acct, _ = pickCookieAccountWhere(next, func(a *CookieAccount) bool {
-			return !strictBoundElsewhere(a, picked.ID)
+			if !strictBoundElsewhere(a, picked.ID) {
+				return true
+			}
+			p2, ok, _ := acquireSlot(a.ProxyID)
+			if ok {
+				moved, movedOK = p2, true
+			}
+			return ok
 		})
+		if movedOK {
+			logf("[cookie] 严格绑定：换号 #%d，出口跟着换成 %s", acct.ID, moved.Name)
+			releaseSlot(picked.ID)
+			picked = moved
+			proxyURL = picked.URL
+			pickedOK = picked.ID > 0
+		}
 	}
 	if lastCookieErr != nil && cookieStr == "" {
 		if mc.PinAccountID > 0 {
