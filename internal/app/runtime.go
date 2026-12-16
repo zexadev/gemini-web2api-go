@@ -88,6 +88,9 @@ type RuntimeConfig struct {
 	// 之后 200 多秒一个 chunk 不来"落在它的射程之外；这个盯帧间间隔，补那个缺口。掐断当
 	// 瞬时错误重试（像空响应 1155），重发通常就拿到内容。只老协议生效，见 readBodyWithIdle。
 	StreamIdleTimeoutSec int `json:"stream_idle_timeout_sec"`
+	// ImageFallbackModels：gemini-image 上游回出错话术、重试用完时，按顺序改用这些文本模型
+	// 出图（#134），逗号分隔。只在付费号上换，空 = 不换（默认）。见 image_fallback.go。
+	ImageFallbackModels string `json:"image_fallback_models"`
 }
 
 const runtimeConfigKey = "runtime_config"
@@ -132,13 +135,16 @@ func initRuntimeConfig() {
 		StrictModelCooldownMin: cfg.StrictModelCooldownMin,
 		StreamKeepaliveSec:     cfg.StreamKeepaliveSec,
 		StreamIdleTimeoutSec:   cfg.StreamIdleTimeoutSec,
+		ImageFallbackModels:    cfg.ImageFallbackModels,
 	}
 	replaceRetiredDefault(&base)
+	pruneImageFallbackModels(&base)
 	if raw := kvGet(runtimeConfigKey); raw != "" {
 		saved := base
 		if err := json.Unmarshal([]byte(raw), &saved); err == nil {
 			// 先换掉已下线的默认模型再校验：不然校验失败会把整份面板配置一起丢掉。
 			replaceRetiredDefault(&saved)
+			pruneImageFallbackModels(&saved)
 			if err := validateRuntimeConfig(saved); err == nil {
 				base = saved
 			} else {
@@ -207,6 +213,9 @@ func validateRuntimeConfig(c RuntimeConfig) error {
 	}
 	if c.GeminiBL == "" {
 		return fmt.Errorf("gemini_bl 不能为空")
+	}
+	if err := validateImageFallbackModels(c.ImageFallbackModels); err != nil {
+		return err
 	}
 	return nil
 }

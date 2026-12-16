@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -133,8 +134,16 @@ func rejectUnsupported(req map[string]interface{}, messages []map[string]interfa
 
 func callGemini(prompt, latest string, mc ModelConfig, tools []map[string]interface{},
 	images []pendingUpload, onDelta, onReasoning func(string)) (string, []ToolCall, *StreamResult, error) {
-	res, err := streamGenerateWithFiles(prompt, latest, mc, images, onDelta, onReasoning)
+	var emitted atomic.Bool
+	if imageFallbackEligible(mc) {
+		onDelta, onReasoning = noteEmitted(onDelta, &emitted), noteEmitted(onReasoning, &emitted)
+	}
+	res, err := generateWithFiles(prompt, latest, mc, images, onDelta, onReasoning)
 	if err != nil {
+		if shouldImageFallback(mc, err, emitted.Load()) {
+			text, fres, ferr := imageFallback(prompt, latest, images, res, err)
+			return text, nil, fres, ferr
+		}
 		// res 非 nil：失败时它只带归属（哪个号 / 哪个出口），给 recordRequest 用
 		return "", nil, res, err
 	}

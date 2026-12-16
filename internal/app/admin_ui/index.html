@@ -1058,6 +1058,8 @@ const RT_GROUPS = [
         hint: '流式请求连续这么多秒没往客户端写东西，就发一次保活，防止前面的 nginx / Cloudflare / newapi 等中间层因连接空闲回 504。建议 15。代价：保活要先开流（HTTP 200），之后再失败只能在流里报错、拿不到 502/429 状态码，依赖状态码换渠道的客户端会受影响；秒级就失败的请求不受影响。非流式请求无效。0=关（默认）' },
       { k: 'stream_idle_timeout_sec', label: '空闲超时（秒）', type: 'int', min: 0, max: 600,
         hint: '上游开流后连续这么多秒一个 chunk 都不来，就掐断当瞬时错误重试。「上游超时」是整条请求的总时限，管不到"首字节秒级就到、之后两三分钟一个字不来"这种挂法——这个专补那个缺口，让卡住的请求几十秒就换一次而不是干等到总超时。掐断会无条件重试（不受「超时后重试」开关影响）。建议 60。设得太小会误伤慢模型（如 Argon 首字节本身就慢）。0=关（默认）' },
+      { k: 'image_fallback_models', label: '生图出错时改用', type: 'text', wide: true,
+        hint: 'gemini-image 遇到上游出错（回「I encountered an error…」这类话，重试也救不回来）时，按顺序改用这些文本模型，在提示词前加「Generate an image:」再发一次，由上游自己切到 Nano Banana 出图。逗号分隔，例如 gemini-4-carbon,gemini-4-neon。只在付费号上换，固定用刚才那个号（免费号请求 Carbon / Neon 实际给的是 Hydrogen）；拒答、动图不换。每换一次多等约一分钟，多扣一条该模型的额度。留空=不换（默认）' },
     ],
   },
   {
@@ -2702,6 +2704,9 @@ const I18N_EN = {
   '服务端多轮续接': 'Server multi-turn resume',
   '按完整历史匹配会话，命中后复用原账号，只发送全部新增消息。支持 function calling 和多条工具结果；图片输入、媒体模型不生效。保持历史、模型和工具配置稳定。会话状态保存在内存，空闲 90 分钟或重启后重建。续接命中不代表 Google 模型缓存命中。默认关':
     'Matches sessions against full history, reuses the original account and sends all new messages. Supports function calling and batches of tool results; inactive with image input or media models. Keep history, model and tool configuration stable. State stays in memory and is rebuilt after 90 idle minutes or a restart. Session reuse does not indicate a Google model cache hit. Off by default',
+  '生图出错时改用': 'On image failure, switch to',
+  'gemini-image 遇到上游出错（回「I encountered an error…」这类话，重试也救不回来）时，按顺序改用这些文本模型，在提示词前加「Generate an image:」再发一次，由上游自己切到 Nano Banana 出图。逗号分隔，例如 gemini-4-carbon,gemini-4-neon。只在付费号上换，固定用刚才那个号（免费号请求 Carbon / Neon 实际给的是 Hydrogen）；拒答、动图不换。每换一次多等约一分钟，多扣一条该模型的额度。留空=不换（默认）':
+    'When gemini-image hits an upstream failure (a reply like "I encountered an error…" that retries don\'t fix), resend with these text models in order, with "Generate an image:" put in front of the prompt so the upstream switches to Nano Banana by itself. Comma-separated, e.g. gemini-4-carbon,gemini-4-neon. Only on paid accounts, and always on the same account (Carbon / Neon requested on a free account are answered by Hydrogen); refusals and GIFs are not switched. Each switch adds about a minute and costs one more message of that model\'s quota. Empty = off (default)',
   '生图下载原图/放大': 'Full-size image download',
   '出图后照网页「下载」按钮那样取图：Ultra 号的图会放大到宽高各 2 倍（1376×768 → 2752×1536），普通号拿到未重新压缩的原始文件（尺寸不变、画质更好）。每张图多一次请求，返回体积大几倍。只登录态生效，取不到就退回原来那张，不会重新生成。默认关':
     'Fetches generated images the way the web app\'s Download button does: on Ultra accounts the image is upscaled 2× in each dimension (1376×768 → 2752×1536); other accounts get the original file instead of the recompressed preview (same size, better quality). One extra request per image and a several-times larger response. Signed-in only; if it fails the regular image is returned, nothing is regenerated. Off by default',

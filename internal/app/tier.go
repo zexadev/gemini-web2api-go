@@ -175,3 +175,18 @@ func parseTierPayload(body string) (int, error) {
 func paidAccount(cookie, sapisid, xsrf, proxyURL string, authuser int) bool {
 	return accountTier(cookie, sapisid, xsrf, proxyURL, authuser) > 1
 }
+
+// accountIsPaid 按池里账号查档位。proxyID 是这个号刚才实际走的出口：XSRF 和档位缓存里
+// 多半已经有了，查不到时现取也从同一个出口出去。
+func accountIsPaid(accountID, proxyID int64) bool {
+	a := accountByID(accountID)
+	if a == nil || a.Cookie == "" {
+		return false
+	}
+	proxyURL := proxyURLByID(proxyID)
+	xsrf, err := getXSRF(a.Cookie, a.AuthUser, proxyURL)
+	if err != nil {
+		return false
+	}
+	return paidAccount(a.Cookie, extractSAPISID(a.Cookie), xsrf, proxyURL, a.AuthUser)
+}
