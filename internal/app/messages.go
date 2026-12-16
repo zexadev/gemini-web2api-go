@@ -503,8 +503,15 @@ func decodeToolCallBody(body string) (map[string]interface{}, error) {
 		return raw, nil
 	}
 	raw = nil
-	if err := json.Unmarshal([]byte(repairToolJSON(body)), &raw); err == nil && raw != nil {
+	repairErr := json.Unmarshal([]byte(repairToolJSON(body)), &raw)
+	if repairErr == nil && raw != nil {
 		return raw, nil
+	}
+	if strictErr != nil && repairErr != nil {
+		sd, rd := jsonErrDetail(strictErr), jsonErrDetail(repairErr)
+		if rd != sd {
+			return nil, fmt.Errorf("%s; after repair: %s", sd, rd)
+		}
 	}
 	return nil, strictErr
 }
