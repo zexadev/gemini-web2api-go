@@ -783,6 +783,17 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			// 默认报错而不是降级：cookie 失效后上游不会拒绝，只是把你当匿名用户，
 			// 纯文本请求照样 200 —— 于是 3.1 Pro 被静默降级成 3.5 Flash-Lite、
 			// 思考链消失，客户端完全看不出来。宁可明确失败也不给假的成功。
+			//
+			// 最后一个号是栽在出口上（抓 /app 断网、被拦，见 xsrfErrBlamesExit）时别让人去查 cookie：
+			// #132 的提示叫人「到 Cookie 池检测」，实际是号绑的代理断了。
+			if xsrfErrBlamesExit(lastCookieErr) {
+				hint := "本机直连就连不上，检查网络或配置代理"
+				if pickedOK {
+					hint = fmt.Sprintf("到面板「代理池」用「测试」检查出口 %s，或在「Cookie 池」给号换绑出口", picked.Name)
+				}
+				return attrib(fmt.Errorf("cookie 池里 %d 个账号抓 /app 都失败（最后一个：%w）；像是出口的问题，不是 cookie：%s",
+					len(tried), lastCookieErr, hint))
+			}
 			return attrib(fmt.Errorf("cookie 池里 %d 个账号都不可用（最后一个：%w）；"+
 				"到面板「Cookie 池」用「检测」按钮逐个排查，或打开 fallback_anon 降级匿名",
 				len(tried), lastCookieErr))

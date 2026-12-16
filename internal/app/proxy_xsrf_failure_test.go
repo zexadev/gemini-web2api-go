@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -115,4 +116,26 @@ func TestConvXSRFNetworkFailureCountsAgainstExit(t *testing.T) {
 	if n := proxyFailCount(ids[0]); n != 1 {
 		t.Fatalf("多轮抓 /app 连不上应记出口失败 1 次，实际 %d", n)
 	}
+}
+
+// 最后一个号栽在出口上时，提示指向出口；栽在 cookie 上时仍指向 Cookie 池。
+func TestXSRFFailureMessageNamesTheExit(t *testing.T) {
+	ids := withDeadProxies(t, false, 1)
+	acct := addTestAccount(t, "xsrfMsg")
+	bindAccountProxy(acct, ids[0])
+
+	_, err := streamGenerateOnce("hi", "hi", Models["gemini-3.6-flash"], nil, nil, nil, map[int64]bool{})
+	if err == nil || !strings.Contains(err.Error(), "像是出口的问题") || !strings.Contains(err.Error(), "检查出口 P1") {
+		t.Fatalf("出口连不上时提示应指向出口 P1，得到 %v", err)
+	}
+	t.Logf("出口：%v", err)
+
+	old := fetchAppTokensFn
+	fetchAppTokensFn = func(string, int, string) (xsrfEntry, error) { return xsrfEntry{}, errMissingXSRFToken }
+	t.Cleanup(func() { fetchAppTokensFn = old })
+	_, err = streamGenerateOnce("hi", "hi", Models["gemini-3.6-flash"], nil, nil, nil, map[int64]bool{})
+	if err == nil || strings.Contains(err.Error(), "出口的问题") || !strings.Contains(err.Error(), "「Cookie 池」用「检测」") {
+		t.Fatalf("cookie 失效时提示应指向 Cookie 池，得到 %v", err)
+	}
+	t.Logf("cookie：%v", err)
 }
