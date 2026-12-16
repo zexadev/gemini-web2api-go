@@ -162,3 +162,45 @@ func TestPatchAccountProxyID(t *testing.T) {
 		t.Fatalf("0 应清掉绑定：code=%d proxy=%d", c, accountByID(id).ProxyID)
 	}
 }
+
+// 挑号时不收的号不能被记成刚用过，否则它在轮转里被白白推后。
+func TestPickCookieAccountWhereDoesNotStampRejected(t *testing.T) {
+	a1 := addTestAccount(t, "whereA")
+	a2 := addTestAccount(t, "whereB")
+	a3 := addTestAccount(t, "whereC")
+	got, ok := pickCookieAccountWhere(nil, func(a *CookieAccount) bool { return a.ID == a3 })
+	if !ok || got.ID != a3 {
+		t.Fatalf("应挑到唯一被收的号 %d，得到 %+v", a3, got)
+	}
+	for _, id := range []int64{a1, a2} {
+		if acc := accountByID(id); acc.LastUsedAt != 0 {
+			t.Errorf("号 %d 没被收，不该记成刚用过：last_used_at=%d", id, acc.LastUsedAt)
+		}
+	}
+	if acc := accountByID(a3); acc.LastUsedAt == 0 {
+		t.Error("挑中的号应记成刚用过")
+	}
+	if _, ok := pickCookieAccountWhere(nil, func(*CookieAccount) bool { return false }); ok {
+		t.Error("一个都不收时应返回没挑到")
+	}
+}
+
+// #132：三个号各绑一个出口、开严格绑定。号 1 的出口连不上，下一个请求不能又挑回号 1。
+func TestStrictBindingDeadExitDoesNotStickToOneAccount(t *testing.T) {
+	ids := withDeadProxies(t, true, 3)
+	accts := []int64{addTestAccount(t, "stickA"), addTestAccount(t, "stickB"), addTestAccount(t, "stickC")}
+	for i, id := range accts {
+		bindAccountProxy(id, ids[i])
+	}
+	seen := map[int64]bool{}
+	for i := 0; i < 3; i++ {
+		res, err := streamGenerateOnce("hi", "hi", Models["gemini-3.6-flash"], nil, nil, nil, map[int64]bool{})
+		if err == nil {
+			t.Fatal("出口都连不上，请求不该成功")
+		}
+		seen[res.AccountID] = true
+	}
+	if len(seen) != 3 {
+		t.Fatalf("连续 3 个请求应轮到 3 个不同的号，实际只用到 %v", seen)
+	}
+}

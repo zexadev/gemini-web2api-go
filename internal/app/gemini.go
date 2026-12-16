@@ -749,12 +749,11 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		for id := range tried {
 			next[id] = true
 		}
-		acct, _ = pickCookieAccountExcept(next) // 取不到时返回 nil，循环自然结束
-		// 严格绑定：出口已经定了，绑在别的出口上的号不能借用这个出口。
-		for acct != nil && strictBoundElsewhere(acct, picked.ID) {
-			next[acct.ID] = true
-			acct, _ = pickCookieAccountExcept(next)
-		}
+		// 严格绑定：出口已经定了，绑在别的出口上的号不能借用这个出口。这个判断放进挑号里，
+		// 不收的号不会被记成刚用过（见 pickCookieAccountWhere）。取不到时返回 nil，循环自然结束。
+		acct, _ = pickCookieAccountWhere(next, func(a *CookieAccount) bool {
+			return !strictBoundElsewhere(a, picked.ID)
+		})
 	}
 	if lastCookieErr != nil && cookieStr == "" {
 		if mc.PinAccountID > 0 {
