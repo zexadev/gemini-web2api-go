@@ -285,7 +285,8 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 	onDelta, onReasoning func(string)) (*StreamResult, error) {
 	p, slotOK, slotErr := acquireSlot(conv.proxyID)
 	if !slotOK {
-		return &StreamResult{}, slotErr
+		// 带上会话的号：账号是 0 的失败记录在面板上显示成「匿名」（#138）
+		return &StreamResult{AccountID: conv.accountID}, slotErr
 	}
 	defer releaseSlot(p.ID)
 	proxyURL := p.URL

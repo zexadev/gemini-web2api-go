@@ -618,7 +618,12 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	if mc.PinAccountID > 0 {
 		a := accountByID(mc.PinAccountID)
 		if a == nil || a.Status != "enabled" {
-			return &StreamResult{}, &pinnedAccountError{ID: mc.PinAccountID}
+			// 记上指定的号：账号是 0 的失败记录在面板上显示成「匿名」，会被当成走了匿名（#138）
+			res := &StreamResult{AccountID: mc.PinAccountID}
+			if a != nil {
+				res.AccountLabel = accountDisplayName(a)
+			}
+			return res, &pinnedAccountError{ID: mc.PinAccountID}
 		}
 		acct = a
 	} else if !anonFirstEligible(mc, len(pending) > 0) {
@@ -667,6 +672,11 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		skip = busy
 	}
 	if !slotOK {
+		// 号已经挑好了，只是拿不到出口（429 / proxy_unavailable）：记上这个号。账号是 0 的
+		// 失败记录在面板上显示成「匿名」，没开匿名优先的人会以为请求走了匿名（#138）。
+		if acct != nil {
+			cookieID, cookieLabel = acct.ID, accountDisplayName(acct)
+		}
 		return attrib(slotErr)
 	}
 	picked = p
