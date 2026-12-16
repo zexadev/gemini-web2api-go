@@ -405,6 +405,20 @@ Hydrogen 仅提供网页端普通档和扩展/High 档，不提供官方 API 的
 思考链明显变长。
 **只在登录态生效**：匿名请求带上这个开关会被服务端静默忽略，所以没 cookie 时不暴露。
 
+**也可以不换模型名，用客户端自带的思考强度参数切**：`/v1/chat/completions` 的 `reasoning_effort`、`/v1/responses` 的
+`reasoning.effort`、Gemini 原生接口的 `generationConfig.thinkingConfig.thinkingLevel` / `thinkingBudget`。
+
+| 参数值 | 效果 |
+|---|---|
+| `none` / `minimal` / `low`，`thinkingBudget: 0` | 用普通版（请求的是 `-thinking` 名也切回普通版） |
+| `high` / `xhigh`，`thinkingBudget` 为正数 | 用 `-thinking` 版 |
+| `medium`、没传、`thinkingBudget: -1` | 不改，按模型名 |
+
+`medium` 不映射到上游的中档：它是 OpenAI 的默认值，有的客户端什么都没选也会发；中档在 Hydrogen 上也还没验证。
+没有 `-thinking` 版的模型（如 `gemini-4-carbon`、媒体模型）和匿名请求会忽略这些参数。返回的 `model` 仍是请求里写的名字。
+Neon / Carbon 传 `high` 目前跟用 `-thinking` 名一样，拿到的是普通档（原因见下文「能用 Gemini 4 Carbon（原 4 Argon）吗？」）。
+Codex CLI 对这类模型名默认不带 effort，只有在配置里设了 `model_reasoning_effort` 才会带上。
+
 旧的 `gemini-3.5-flash`、`gemini-3.5-flash-thinking`、
 `gemini-3.5-flash-thinking-lite`、`gemini-auto`、`gemini-flash-lite` **已移除**
 （传了会返回 400）——它们在服务端没有对应条目，留着只会让人以为有五种不同

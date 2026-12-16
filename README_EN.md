@@ -402,6 +402,16 @@ Without a cookie, `/v1/models` returns only `gemini-3.6-flash` and `gemini-3.5-f
 
 The `-thinking` variants are the web UI's "extended thinking" switch, orthogonal to the model, not extra models. The backend then reports a `High` suffix (e.g. `4 Hydrogen High`; earlier upstream called it `Extended`). **Only effective when signed in**: anonymous requests have the switch silently ignored, so they aren't exposed without a cookie.
 
+**You can also switch with your client's own reasoning-effort setting instead of changing the model name**: `reasoning_effort` on `/v1/chat/completions`, `reasoning.effort` on `/v1/responses`, and `generationConfig.thinkingConfig.thinkingLevel` / `thinkingBudget` on the native Gemini API.
+
+| Value | Effect |
+|---|---|
+| `none` / `minimal` / `low`, `thinkingBudget: 0` | the plain model (a `-thinking` name is switched back to the plain one too) |
+| `high` / `xhigh`, a positive `thinkingBudget` | the `-thinking` variant |
+| `medium`, not set, `thinkingBudget: -1` | no change; the model name decides |
+
+`medium` is not mapped to the upstream Medium tier: it is OpenAI's default, and some clients send it even when nothing was chosen; the Medium tier also hasn't been verified on Hydrogen yet. Models without a `-thinking` variant (such as `gemini-4-carbon` and the media models) and anonymous requests ignore these parameters. The `model` in the response is still the name you requested. For Neon / Carbon, `high` currently behaves like the `-thinking` names: you get the normal tier (see "Can I use Gemini 4 Carbon (formerly 4 Argon) through this? How?" below). Codex CLI doesn't send an effort for these model names by default; it only does once `model_reasoning_effort` is set in its config.
+
 The old names `gemini-3.5-flash`, `gemini-3.5-flash-thinking`, `gemini-3.5-flash-thinking-lite`, `gemini-auto` and `gemini-flash-lite` were **removed** (they now return 400): the backend has no entries for them, and keeping them only suggested there were five distinct models to choose from.
 
 > **`@think=N` is deprecated.** The suffix was written into `inner[17]` and long treated as "thinking depth", but captures show it is the **turn index within a conversation** (first turn `[[0]]`, the follow-up carrying a conversation id `[[1]]`, incrementing from there) — nothing to do with reasoning depth, so the parameter never did anything. The suffix is still accepted and ignored, so existing client configs don't break.
