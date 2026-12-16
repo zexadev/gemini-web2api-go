@@ -618,6 +618,8 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
 				dropped = retryDropped
 				res = retryRes
 			}
+		} else {
+			logf("[conv] 让模型重写 tool_call 的那一轮没成：%v", retryErr)
 		}
 	}
 	if text == "" && len(toolCalls) == 0 && dropped != "" {
