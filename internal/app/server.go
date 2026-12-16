@@ -277,6 +277,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]interface{}{"error": map[string]string{"message": err.Error()}})
 		return
 	}
+	modelCfg = withThinking(modelName, modelCfg, effortThinking(getStr(req, "reasoning_effort")))
 
 	messagesRaw, _ := req["messages"].([]interface{})
 	var messages []map[string]interface{}
@@ -512,6 +513,9 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, 400, map[string]interface{}{"error": map[string]string{"message": err.Error()}})
 		return
+	}
+	if rp, ok := req["reasoning"].(map[string]interface{}); ok {
+		modelCfg = withThinking(modelName, modelCfg, effortThinking(getStr(rp, "effort")))
 	}
 
 	messages := responsesToMessages(req)

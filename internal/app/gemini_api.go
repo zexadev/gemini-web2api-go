@@ -44,7 +44,9 @@ type geminiAPIRequest struct {
 	GenerationConfig struct {
 		CandidateCount int `json:"candidateCount"`
 		ThinkingConfig struct {
-			IncludeThoughts bool `json:"includeThoughts"`
+			IncludeThoughts bool   `json:"includeThoughts"`
+			ThinkingLevel   string `json:"thinkingLevel"`
+			ThinkingBudget  *int   `json:"thinkingBudget"`
 		} `json:"thinkingConfig"`
 	} `json:"generationConfig"`
 }
@@ -506,6 +508,8 @@ func prepareGemini(w http.ResponseWriter, r *http.Request, model string) (*gemin
 		writeGeminiError(w, 400, err.Error())
 		return nil, false
 	}
+	tc := req.GenerationConfig.ThinkingConfig
+	modelCfg = withThinking(modelName, modelCfg, geminiThinking(tc.ThinkingLevel, tc.ThinkingBudget))
 	check := map[string]interface{}{}
 	if n := req.GenerationConfig.CandidateCount; n > 1 {
 		check["n"] = float64(n)
