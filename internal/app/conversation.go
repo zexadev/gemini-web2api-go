@@ -311,6 +311,9 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 	if conv.isLogin && conv.cookie != "" {
 		tok, err := convXSRF(conv, proxyURL)
 		if err != nil {
+			if pickedOK && xsrfErrBlamesExit(err) {
+				recordProxyResult(p.ID, false, err.Error())
+			}
 			return &StreamResult{ProxyID: p.ID, ProxyName: p.Name, AccountID: conv.accountID}, err
 		}
 		xsrf = tok

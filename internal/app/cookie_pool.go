@@ -951,6 +951,35 @@ func xsrfErrBlamesCookie(err error) bool {
 	return false
 }
 
+// xsrfErrBlamesExit 判断取 XSRF（抓 /app）失败要不要记到出口头上（recordProxyResult）。
+//
+// 算出口的：网络层错误（EOF、超时、代理连不上）、跳 /sorry（出口被 Google 拦）、429。
+// 不算的：cookie 的错（缺 SNlM0e、401/403）、跳登录页（缺 OSID 或 #144 那种上游抖动）、
+// 5xx（上游自己的错）、等别的请求那次抓取拿到的错（由去抓的请求记，见 sharedXSRFError）。
+//
+// 之前抓 /app 的失败一律不记：带 cookie 的请求第一步就是抓 /app，出口断了走不到
+// StreamGenerate（只有那里记），于是死出口永远不熔断，绑在它上面的号每个请求都撞一次（#132）。
+//
+// 怎么证伪：出口本身正常，却因为这里记的失败被熔断（比如某类 /app 网络错误其实是 Google
+// 那边的抖动，换出口也一样）——那这类错误就不该算出口的。
+func xsrfErrBlamesExit(err error) bool {
+	if err == nil {
+		return false
+	}
+	var shared *sharedXSRFError
+	if errors.As(err, &shared) {
+		return false
+	}
+	if errors.Is(err, errMissingXSRFToken) || errors.Is(err, errXSRFFlightAborted) {
+		return false
+	}
+	var se *appPageStatusError
+	if errors.As(err, &se) {
+		return se.Status == 429 || strings.HasPrefix(se.Location, "www.google.com/sorry")
+	}
+	return true
+}
+
 // accountSyncResult 是 accountSync 的结果：动作是 added / updated / unchanged。
 type accountSyncResult struct {
 	ID     int64  `json:"id"`
