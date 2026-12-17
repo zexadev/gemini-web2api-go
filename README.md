@@ -771,7 +771,7 @@ Chrome 指纹得有别的理由（比如担心长期账号画像），不能指�
 
 - **Prompt 和 response 内容永不入库**——只存元数据：模型、代理 ID、延迟、token 数、状态码、错误类型
 - 历史 `prompt_preview` / `response_preview` 列从老版本迁移时自动 DROP
-- Token 数用 [tiktoken-go](https://github.com/pkoukk/tiktoken-go) o200k_base BPE 分词器计算，不是 `len/4` 估算（Gemini 的分词器没公开，跟它差约 10%）
+- Token 数用 [tiktoken-go](https://github.com/pkoukk/tiktoken-go) o200k_base BPE 分词器计算，不是 `len/4` 估算（Gemini 的分词器没公开，跟它差约 10%）。词表编在程序里，启动不联网下载，离线部署也能用
 - Gemini 网页端不返回真 token 数（实测响应里没有任何 token/usage 字段，只能本地估算）
 - **检查更新由浏览器发起，服务端不联网查版本**：打开面板时浏览器请求 `api.github.com` 的 latest release（结果缓存 6 小时），所以配了代理池的部署不会因为查更新从本机 IP 出网。不想要可以在「关于」页关掉自动检查
 

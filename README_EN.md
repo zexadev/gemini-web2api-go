@@ -667,7 +667,7 @@ This does not change the blocking threshold, though: in a same-start comparison,
 
 - **Prompt and response bodies are never stored** — only metadata: model, proxy id, latency, token counts, status code, error type
 - Legacy `prompt_preview` / `response_preview` columns are dropped automatically when migrating from older versions
-- Token counts are computed with the [tiktoken-go](https://github.com/pkoukk/tiktoken-go) o200k_base BPE tokenizer, not a `len/4` estimate (Gemini's tokenizer is not public; this differs from it by about 10%)
+- Token counts are computed with the [tiktoken-go](https://github.com/pkoukk/tiktoken-go) o200k_base BPE tokenizer, not a `len/4` estimate (Gemini's tokenizer is not public; this differs from it by about 10%). The vocabulary is built into the binary, so nothing is downloaded at startup and it works offline
 - Gemini's web app does not return real token counts (no token/usage field appears anywhere in the response), so local estimation is the only option
 - **The update check runs in your browser, not on the server**: opening the panel makes the browser request the latest release from `api.github.com` (cached for 6 hours), so a deployment with a proxy pool never reaches out from the host IP just to check versions. Automatic checking can be turned off on the About page
 
