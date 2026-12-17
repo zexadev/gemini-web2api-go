@@ -192,6 +192,32 @@ gemini-web2api-go v4.33.0
 
 An API key is generated on first boot. The banner masks it; the full value is on the **Settings** page of the admin panel.
 
+### Install as a service (optional)
+
+The repository includes service installers:
+
+```bash
+# macOS (launchd) / Linux (systemd), current user by default
+scripts/install-service.sh --binary "$(pwd)/gemini-web2api-go" \
+  --config ~/.config/gemini-web2api/config.json
+scripts/install-service.sh --status
+scripts/install-service.sh --uninstall
+
+# System-wide (sudo): LaunchDaemon on macOS (starts at boot), system unit on Linux
+sudo scripts/install-service.sh --system --binary /usr/local/bin/gemini-web2api-go \
+  --config /etc/gemini-web2api/config.json --data-dir /var/lib/gemini-web2api
+
+# Print the generated plist/unit without installing
+scripts/install-service.sh --dry-run
+
+# Windows (elevated PowerShell; registers a startup Scheduled Task)
+.\scripts\install-service.ps1 -Binary .\gemini-web2api-go.exe
+```
+
+- A missing `config.json` is copied from `config.example.json` (mode 600); set `admin_token` before exposing the panel.
+- Logs go to `gemini-web2api.log` in the data directory. A user-level macOS LaunchAgent starts at login; use `--system` for a LaunchDaemon that starts at boot.
+- Run `scripts/install-service.sh --help`; the PowerShell script supports `-Status`, `-Uninstall` and `-DryRun`.
+
 ### Making a call
 
 ```bash
@@ -346,6 +372,8 @@ URL's content) is not implemented yet.
 ## Admin panel
 
 `http://localhost:8083/admin`, log in with `--admin-token`.
+
+The panel supports **English / Simplified Chinese**. On first load it follows the browser/system language (`navigator.languages`; `zh*` → Simplified Chinese, anything else → English), and a selector on the login page and top bar remembers your choice. Locales live in `LOCALE_REGISTRY` in `index.html` — adding a language is one dictionary entry. Failed admin logins are rate-limited per IP, and cookie-authenticated admin mutations require a same-origin `Origin` (Bearer/extension requests are exempt).
 
 - **Overview** — 24h KPIs, request volume / P50 latency dual-axis chart, per-model and per-proxy breakdowns, IP rate-limit usage, one-click connectivity check
 - **Requests** — request log (metadata only, no prompt/response content), status/model filters, pagination
@@ -527,6 +555,8 @@ Every value is range-checked on the server (for example `retry_attempts` accepts
 Both live in the database. Saved values are never echoed back (the cookie only reports how many cookies were recognised and whether the key ones are present).
 
 ### Deploy-time config → `docker-compose.yml`
+
+Set `LOG_JSON=1` to write stderr logs as one JSON object per line (`{"ts","level","msg"}`) for log collectors; the default remains `[HH:MM:SS] ...` text.
 
 What's left is only what requires restarting the process:
 

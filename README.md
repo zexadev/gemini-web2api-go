@@ -184,6 +184,32 @@ gemini-web2api-go v4.33.0
 
 首次启动会自动生成 API key（banner 里是打码的，完整值在管理面板「设置」页）。
 
+### 注册系统服务（可选）
+
+不想每次手动开终端的话，仓库自带服务安装脚本：
+
+```bash
+# macOS (launchd) / Linux (systemd)，默认用户级服务
+scripts/install-service.sh --binary "$(pwd)/gemini-web2api-go" \
+  --config ~/.config/gemini-web2api/config.json
+scripts/install-service.sh --status
+scripts/install-service.sh --uninstall
+
+# 系统级（需 sudo）：macOS 是 LaunchDaemon（开机即启动），Linux 是 system 单元
+sudo scripts/install-service.sh --system --binary /usr/local/bin/gemini-web2api-go \
+  --config /etc/gemini-web2api/config.json --data-dir /var/lib/gemini-web2api
+
+# 只打印生成的 plist / unit，不安装
+scripts/install-service.sh --dry-run
+
+# Windows（管理员 PowerShell，注册为开机启动的计划任务）
+.\scripts\install-service.ps1 -Binary .\gemini-web2api-go.exe
+```
+
+- 缺少 `config.json` 时会从 `config.example.json` 复制一份到目标路径（权限 600）；记得填 `admin_token`。
+- 日志写进数据目录下的 `gemini-web2api.log`；macOS 用户级 LaunchAgent 在登录后启动，需要开机未登录就运行请用带 `--system` 的 LaunchDaemon。
+- 具体参数见 `scripts/install-service.sh --help`；Windows 脚本支持 `-Status` / `-Uninstall` / `-DryRun`。
+
 ### 调用
 
 ```bash
@@ -335,6 +361,8 @@ Claude Code / Cursor 这类 MCP 客户端直接调用。
 ## 管理面板
 
 `http://localhost:8083/admin`，用 `--admin-token` 登录。
+
+面板支持**简体中文 / English**，首次打开默认跟随浏览器/系统语言（读取 `navigator.languages`，`zh*` → 简体中文，其它 → English），右上角（登录页也有）可以切换并记住选择。语言表在 `index.html` 的 `LOCALE_REGISTRY` 里，新增语言只需加词典；登录失败会按 IP 限流，基于 Cookie 的管理写操作会校验同源 `Origin` 防 CSRF（Bearer/扩展请求不受影响）。
 
 - **概览** — 24h KPI + 请求量/P50 延迟双轴趋势图 + 模型/代理分组统计 + IP 限流用量 + 一键连通性诊断
 - **请求记录** — 明细列表（仅元数据，无 prompt/response 内容），状态/模型筛选 + 分页
@@ -569,6 +597,8 @@ cookie 池里免费号和付费号混着放时，长对话挑到免费号会换�
 两者都存在数据库里。已保存的值不回显（cookie 只显示识别到几个、关键项齐不齐）。
 
 ### 部署期配置 → `docker-compose.yml`
+
+设置环境变量 `LOG_JSON=1` 可把 stderr 日志输出为逐行 JSON（`{"ts","level","msg"}`），方便接入日志采集；默认仍是 `[HH:MM:SS] ...` 文本。
 
 只剩改了必须重启进程的：
 

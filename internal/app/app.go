@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net"
@@ -16,7 +17,16 @@ func logf(format string, args ...interface{}) {
 	msg := fmt.Sprintf(format, args...)
 	raw := fmt.Sprintf("[%s] %s", now.Format("15:04:05"), msg)
 	if rtCfg().LogRequests {
-		fmt.Fprintln(os.Stderr, raw)
+		if os.Getenv("LOG_JSON") == "1" {
+			line, _ := json.Marshal(map[string]string{
+				"ts":    now.Format(time.RFC3339),
+				"level": "info",
+				"msg":   msg,
+			})
+			fmt.Fprintln(os.Stderr, string(line))
+		} else {
+			fmt.Fprintln(os.Stderr, raw)
+		}
 	}
 	globalLogBuffer.Add(now, msg, raw)
 }
