@@ -35,5 +35,6 @@
   "strict_model_cooldown_min": 300,
   "stream_keepalive_sec": 0,
   "stream_idle_timeout_sec": 0,
-  "log_requests": true
+  "log_requests": true,
+  "auto_update": false
 }

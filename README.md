@@ -210,6 +210,23 @@ scripts/install-service.sh --dry-run
 - 日志写进数据目录下的 `gemini-web2api.log`；macOS 用户级 LaunchAgent 在登录后启动，需要开机未登录就运行请用带 `--system` 的 LaunchDaemon。
 - 具体参数见 `scripts/install-service.sh --help`；Windows 脚本支持 `-Status` / `-Uninstall` / `-DryRun`。
 
+二进制本身也带了这些命令（不需要脚本）：
+
+```bash
+gemini-web2api-go service install --config ~/.config/gemini-web2api/config.json
+gemini-web2api-go service status
+gemini-web2api-go service uninstall
+
+gemini-web2api-go update --check          # 检查最新 release
+gemini-web2api-go update --apply --restart --service-label <label>  # 校验 SHA256SUMS.txt、备份旧二进制并重启服务
+
+gemini-web2api-go import-cookies --browser auto       # 从本机 Chrome/Firefox 读取 Gemini 登录 cookie 并同步到面板 Cookie 池
+gemini-web2api-go print-client-config --format all    # 输出 OpenCode / Codex / Claude Code / Cursor / MCP 配置
+gemini-web2api-go healthcheck                          # GET / 并检查 {"status":"ok"}，供监控/Docker HEALTHCHECK 使用
+```
+
+**自动更新**：在 `config.json` 设 `"auto_update": true`（或环境变量 `AUTO_UPDATE=1`）后，进程启动 2 分钟后首次检查、之后每 6 小时检查 GitHub release；发现新版会下载、校验 `SHA256SUMS.txt`、备份旧二进制为 `.bak`、原子替换并退出，由 launchd/systemd（KeepAlive/Restart=always）拉起新进程。必须配合服务管理器使用；不建议手动前台运行时开启（会直接退出）。Windows 不支持替换正在运行的 exe，请手动下载。
+
 ### 调用
 
 ```bash

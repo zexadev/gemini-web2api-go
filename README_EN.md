@@ -218,6 +218,23 @@ scripts/install-service.sh --dry-run
 - Logs go to `gemini-web2api.log` in the data directory. A user-level macOS LaunchAgent starts at login; use `--system` for a LaunchDaemon that starts at boot.
 - Run `scripts/install-service.sh --help`; the PowerShell script supports `-Status`, `-Uninstall` and `-DryRun`.
 
+The binary also exposes built-in commands (no scripts required):
+
+```bash
+gemini-web2api-go service install --config ~/.config/gemini-web2api/config.json
+gemini-web2api-go service status
+gemini-web2api-go service uninstall
+
+gemini-web2api-go update --check          # compare with the latest GitHub release
+gemini-web2api-go update --apply --restart --service-label <label>  # verify SHA256SUMS.txt, back up old binary, restart
+
+gemini-web2api-go import-cookies --browser auto       # read local Chrome/Firefox Gemini cookies and sync them to the Cookie pool
+gemini-web2api-go print-client-config --format all    # print OpenCode / Codex / Claude Code / Cursor / MCP config
+gemini-web2api-go healthcheck                          # GET / and check {"status":"ok"} (monitoring / Docker HEALTHCHECK)
+```
+
+**Auto-update**: set `"auto_update": true` in `config.json` (or `AUTO_UPDATE=1`). Two minutes after startup, then every 6 hours, the process checks GitHub releases; when a newer version exists it downloads, verifies `SHA256SUMS.txt`, backs up the old binary as `.bak`, atomically replaces it and exits so launchd/systemd (`KeepAlive`/`Restart=always`) restarts on the new binary. Only use this under a service supervisor; do not enable it for foreground runs. Replacing a running `.exe` is not supported on Windows.
+
 ### Making a call
 
 ```bash
