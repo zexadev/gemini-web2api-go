@@ -726,14 +726,21 @@ func parseToolChoice(tc interface{}) (string, string) {
 // 真要撑住长上下文得走另一条路：把内容转成文件附件。但那需要登录态（匿名能上传、
 // 对话里引用会被服务端回 1100 拒绝），所以现在只能报错。
 type PromptTooLongError struct {
+	Kind          promptLimit
 	Bytes, Budget int
 	HasCookie     bool // 有 cookie 却还超，说明附件那条路也没救回来
-	// UpstreamRejected：发出去了，上游嫌太大直接拒（见 upstreamRejectedTooLarge），Budget 不用。
-	UpstreamRejected bool
 }
 
+// promptLimit 是 PromptTooLongError 撞上的是哪条上限，各有各的文案。
+type promptLimit int
+
+const (
+	limitPromptBytes      promptLimit = iota // max_prompt_bytes，Budget 是它的值
+	limitUpstreamRejected                    // 发出去了，上游嫌太大直接拒（见 upstreamRejectedTooLarge），Budget 不用
+)
+
 func (e *PromptTooLongError) Error() string {
-	if e.UpstreamRejected {
+	if e.Kind == limitUpstreamRejected {
 		return fmt.Sprintf("prompt is too long: the upstream rejected the %d-byte message as too large. "+
 			"Shorten the conversation, the system prompt, or the tool definitions.", e.Bytes)
 	}

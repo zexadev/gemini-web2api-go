@@ -1166,7 +1166,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			// 不是出口的问题，不记代理健康度
 			if upstreamRejectedTooLarge(string(raw), len(prompt)) {
 				logf("上游嫌请求太大直接拒了（正文 %d 字节），不重试", len(prompt))
-				lastErr = &PromptTooLongError{Bytes: len(prompt), HasCookie: cookieStr != "", UpstreamRejected: true}
+				lastErr = &PromptTooLongError{Bytes: len(prompt), HasCookie: cookieStr != "", Kind: limitUpstreamRejected}
 				break
 			}
 			lastErr = fmt.Errorf("upstream returned no content frame (raw %d bytes)", len(raw))

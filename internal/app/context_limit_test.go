@@ -97,7 +97,7 @@ func TestUpstreamTooLargeNotRetried(t *testing.T) {
 				t.Errorf("单轮：发了 %d 次，应为 %d", calls, c.wantCalls)
 			}
 			var ptl *PromptTooLongError
-			if got := errors.As(err, &ptl) && ptl.UpstreamRejected; got != c.tooLong {
+			if got := errors.As(err, &ptl) && ptl.Kind == limitUpstreamRejected; got != c.tooLong {
 				t.Errorf("单轮：报超长 %v，应为 %v（%v）", got, c.tooLong, err)
 			}
 
@@ -108,7 +108,7 @@ func TestUpstreamTooLargeNotRetried(t *testing.T) {
 			if calls != c.wantCalls {
 				t.Errorf("多轮：发了 %d 次，应为 %d", calls, c.wantCalls)
 			}
-			if got := errors.As(err, &ptl) && ptl.UpstreamRejected; got != c.tooLong {
+			if got := errors.As(err, &ptl) && ptl.Kind == limitUpstreamRejected; got != c.tooLong {
 				t.Errorf("多轮：报超长 %v，应为 %v（%v）", got, c.tooLong, err)
 			}
 		})

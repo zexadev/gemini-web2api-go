@@ -434,7 +434,7 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 		}
 		if err == nil && statusCode == 200 && upstreamRejectedTooLarge(string(raw), len(prompt)) {
 			logf("[conv] 上游嫌请求太大直接拒了（正文 %d 字节），不重试", len(prompt))
-			lastErr = &PromptTooLongError{Bytes: len(prompt), HasCookie: conv.isLogin, UpstreamRejected: true}
+			lastErr = &PromptTooLongError{Bytes: len(prompt), HasCookie: conv.isLogin, Kind: limitUpstreamRejected}
 			break
 		}
 		if err != nil || statusCode != 200 || !hasContentFrame(string(raw)) {
