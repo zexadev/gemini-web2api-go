@@ -46,9 +46,8 @@ type RuntimeConfig struct {
 	FallbackAnon bool `json:"fallback_anon"`
 	// GeminiBLAuto 决定是否定期从 /app 页面抓最新的 bl 版本号覆盖上面钉死的值。
 	GeminiBLAuto bool `json:"gemini_bl_auto"`
-	// MaxPromptBytes 是单次请求 prompt 的 UTF-8 字节上限，超了直接报错。
-	// 单位是字节不是 token：实测上游的墙按字节走，跟语言无关，见 messages.go。
-	// 0 = 关掉检查（原样发出，由上游从尾部静默截断）。
+	// MaxPromptBytes 是单次请求 prompt 的 UTF-8 字节上限，超了转附件（有 cookie）或报错。
+	// 0 或超过 70 万都按 70 万算：再长上游会把整段提问丢掉，见 promptInlineMaxBytes。
 	MaxPromptBytes int `json:"max_prompt_bytes"`
 	// MultiTurn 开启后走 Gemini 原生 conversation_id 服务端多轮：按历史前缀识别续接，
 	// 命中就只发最新一句、历史留服务端，绕开单请求字节墙。匿名/登录都行，见 conversation.go。

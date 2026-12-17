@@ -538,6 +538,11 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
 		prompt = buildPrompt(messages[prefixLen:], nil, nil)
 		logf("[conv] 续接命中 turn=%d，只发 %d 字节（新增 %d 条消息，历史留服务端）", conv.turn, len(prompt), len(messages)-prefixLen)
 	}
+	// 多轮不转附件，正文超过硬上限就报错。挑号之前判，免得白占一个号。
+	if len(prompt) > promptInlineMaxBytes {
+		return "", nil, &StreamResult{}, &PromptTooLongError{
+			Kind: limitInlineMax, Bytes: len(prompt), Budget: promptInlineMaxBytes, HasCookie: hasCookie()}
+	}
 
 	// strict_model 换号只对新会话做：续接的会话绑死在原来的号上，降级了只记冷却、
 	// 报错作废这路会话，客户端重试时当新会话全量重发，自然挑到别的号。

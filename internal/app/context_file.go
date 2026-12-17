@@ -128,3 +128,20 @@ func upstreamRejectedTooLarge(raw string, promptBytes int) bool {
 	}
 	return false
 }
+
+// promptInlineMaxBytes 是正文的硬上限，max_prompt_bytes 设成 0 或比它大都按它算。
+//
+// 2026-12-17 借来的 Ultra 号：正文 75 万字节（英文，Hydrogen、Neon）全读到；78 / 79.5 / 82 / 90 万
+// 字节（中文 85 万）上游照样回 200，但整段提问被丢掉，只回一句「Hi! How can I help you today?」，
+// 不报错（#148 那种回答）。按字节不按 token：中文 20 万 token 没事，英文 17.5 万 token 被丢。
+// 界线在 75-78 万之间，取 70 万留余量；100 万字节起上游直接拒（见 upstreamRejectedTooLarge）。
+const promptInlineMaxBytes = 700000
+
+// inlinePromptBudget 把 max_prompt_bytes 夹到硬上限以内。面板允许填到 1000 万（存过的值
+// 不能因为收紧范围就校验失败、整份配置作废），所以在用的地方夹。
+func inlinePromptBudget(setting int) int {
+	if setting <= 0 || setting > promptInlineMaxBytes {
+		return promptInlineMaxBytes
+	}
+	return setting
+}

@@ -114,3 +114,86 @@ func TestUpstreamTooLargeNotRetried(t *testing.T) {
 		})
 	}
 }
+
+func TestInlinePromptBudget(t *testing.T) {
+	for setting, want := range map[int]int{0: promptInlineMaxBytes, 128000: 128000,
+		promptInlineMaxBytes: promptInlineMaxBytes, 2000000: promptInlineMaxBytes} {
+		if got := inlinePromptBudget(setting); got != want {
+			t.Errorf("max_prompt_bytes=%d：got %d want %d", setting, got, want)
+		}
+	}
+}
+
+// stubContextUpload 把转附件的上传换成假的，返回上传过的文件名。
+func stubContextUpload(t *testing.T) *[]string {
+	t.Helper()
+	var names []string
+	old := uploadBytesFn
+	t.Cleanup(func() { uploadBytesFn = old })
+	uploadBytesFn = func(_ string, _ int, _ string, _ []byte, filename string, _ ...string) (string, error) {
+		names = append(names, filename)
+		return "/contrib_service/ttl_1d/test", nil
+	}
+	return &names
+}
+
+// 正文超过 70 万字节：max_prompt_bytes 填 0 或填得更大，付费号也照样转附件，不内联发出去。
+func TestInlineCapAppliesWhateverTheSetting(t *testing.T) {
+	big := strings.Repeat("word ", 150000) // 75 万字节
+	for _, setting := range []int{0, 2000000} {
+		t.Run(fmt.Sprint(setting), func(t *testing.T) {
+			uploads := stubContextUpload(t)
+			var sent []int
+			id, _ := withLimitTestAccount(t, 6, func(c *RuntimeConfig) { c.MaxPromptBytes = setting },
+				func(r *http.Request) (*http.Response, error) {
+					if err := r.ParseForm(); err != nil {
+						return nil, err
+					}
+					sent = append(sent, len(r.PostForm.Get("f.req")))
+					return generationPage(200, "", okRaw)(r)
+				})
+			if _, err := streamGenerateOnce(big, "", ModelConfig{Mode: 1, PinAccountID: id}, nil, nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(*uploads) != 1 || (*uploads)[0] != contextFileName || len(sent) != 1 || sent[0] > 100000 {
+				t.Fatalf("应转成附件再发：上传 %v，发出的 f.req 长度 %v", *uploads, sent)
+			}
+		})
+	}
+}
+
+// 匿名转不了附件，正文超过硬上限直接报错，不发出去。
+func TestInlineCapAnonymousRejected(t *testing.T) {
+	calls := 0
+	withGenerationPage(t, false, func(r *http.Request) (*http.Response, error) {
+		calls++
+		return generationPage(200, "", okRaw)(r)
+	})
+	rtMu.Lock()
+	rtVal.RetryAttempts, rtVal.MaxPromptBytes = 1, 0
+	rtMu.Unlock()
+	if hasCookie() {
+		t.Skip("测试库里还有别的号")
+	}
+	_, err := streamGenerateOnce(strings.Repeat("word ", 150000), "", ModelConfig{Mode: 1}, nil, nil, nil, nil)
+	var ptl *PromptTooLongError
+	if !errors.As(err, &ptl) || ptl.Kind != limitInlineMax || calls != 0 {
+		t.Fatalf("匿名 75 万字节应直接报超长：err=%v 请求了 %d 次", err, calls)
+	}
+}
+
+// 多轮不转附件：正文超过硬上限直接报错，不挑号、不发。
+func TestInlineCapMultiTurn(t *testing.T) {
+	resetConversationTestState(t)
+	calls := 0
+	stubConversationTestTurn(t, func(string, ModelConfig, *convState) (*StreamResult, error) {
+		calls++
+		return &StreamResult{}, errors.New("不该发出去")
+	})
+	msgs := []map[string]interface{}{{"role": "user", "content": strings.Repeat("word ", 150000)}}
+	_, _, _, err := callGeminiConv(msgs, Models["gemini-3.5-flash-lite"], nil, nil, nil, nil)
+	var ptl *PromptTooLongError
+	if !errors.As(err, &ptl) || ptl.Kind != limitInlineMax || calls != 0 {
+		t.Fatalf("多轮 75 万字节应直接报超长：err=%v 发了 %d 次", err, calls)
+	}
+}

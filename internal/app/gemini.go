@@ -824,13 +824,13 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 
 	// 附件上传与超长 prompt 转附件都要 cookie，且必须走跟正式请求同一个号、同一个出口，
 	// 所以排在这里；同时有多个附件或需要附带 message.txt 时并发上传并保持原有顺序。
-	budget := rtCfg().MaxPromptBytes
+	budget := inlinePromptBudget(rtCfg().MaxPromptBytes)
 	if len(pending) > 0 && cookieStr == "" {
 		return attrib(fmt.Errorf("attachment input needs a Google account cookie: " +
 			"anonymous uploads succeed but referencing them in a conversation is " +
 			"rejected upstream. Add a cookie in the admin panel (Cookie pool)"))
 	}
-	needCtxFile := budget > 0 && len(prompt) > budget && cookieStr != ""
+	needCtxFile := len(prompt) > budget && cookieStr != ""
 
 	var (
 		pendingRefs []fileRef
@@ -887,9 +887,13 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		prompt = ctxPrompt
 		files = append(files, ctxFiles...)
 	}
-	if budget > 0 && len(prompt) > budget {
+	if len(prompt) > budget {
+		kind := limitPromptBytes
+		if budget == promptInlineMaxBytes {
+			kind = limitInlineMax
+		}
 		return attrib(&PromptTooLongError{
-			Bytes: len(prompt), Budget: budget, HasCookie: cookieStr != "",
+			Kind: kind, Bytes: len(prompt), Budget: budget, HasCookie: cookieStr != "",
 		})
 	}
 

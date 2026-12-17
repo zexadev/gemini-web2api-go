@@ -737,12 +737,19 @@ type promptLimit int
 const (
 	limitPromptBytes      promptLimit = iota // max_prompt_bytes，Budget 是它的值
 	limitUpstreamRejected                    // 发出去了，上游嫌太大直接拒（见 upstreamRejectedTooLarge），Budget 不用
+	limitInlineMax                           // 正文硬上限 promptInlineMaxBytes，Budget 是它
 )
 
 func (e *PromptTooLongError) Error() string {
 	if e.Kind == limitUpstreamRejected {
 		return fmt.Sprintf("prompt is too long: the upstream rejected the %d-byte message as too large. "+
 			"Shorten the conversation, the system prompt, or the tool definitions.", e.Bytes)
+	}
+	if e.Kind == limitInlineMax {
+		return fmt.Sprintf("prompt is too long: the message is %d bytes, over the %d-byte cap on a single message. "+
+			"Past about 770,000 bytes the upstream drops the whole message without an error and replies "+
+			"with a generic greeting, so this request is rejected instead. "+
+			"Shorten the conversation, the system prompt, or the tool definitions.", e.Bytes, e.Budget)
 	}
 	base := fmt.Sprintf(
 		"prompt is %d bytes, over the %d-byte per-request limit of the Gemini web "+
