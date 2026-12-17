@@ -48,6 +48,12 @@ var (
 // never left under an old fingerprint after Google advances it: concurrent
 // duplicates and forks start fresh instead of mutating the same upstream turn.
 func convTake(keys []string) (*convState, int) {
+	var expired []*convState
+	defer func() { // 在解锁之后跑
+		for _, st := range expired {
+			convRetire(st, convExpiredWhy())
+		}
+	}()
 	convMu.Lock()
 	defer convMu.Unlock()
 	for i := len(keys) - 2; i >= 0; i-- {
@@ -57,6 +63,7 @@ func convTake(keys []string) (*convState, int) {
 		}
 		delete(convStore, keys[i])
 		if time.Since(st.updated) > convTTL {
+			expired = append(expired, st)
 			continue
 		}
 		copy := *st
@@ -70,10 +77,20 @@ func convPut(key string, st *convState) {
 	if key == "" {
 		return
 	}
+	var dropped []retiredConv
+	defer func() { // 在解锁之后跑
+		for i := range dropped {
+			convRetire(&dropped[i].st, dropped[i].why)
+		}
+	}()
 	convMu.Lock()
 	defer convMu.Unlock()
 	snapshot := *st
 	snapshot.updated = time.Now()
+	// 同一段历史另起了一路新会话、回答又一模一样（重新生成时旧头已被取走），键相同，旧的那路被顶掉。
+	if old, ok := convStore[key]; ok && old.cid != snapshot.cid {
+		dropped = append(dropped, retiredConv{*old, "被同一段历史的新会话顶掉"})
+	}
 	convStore[key] = &snapshot
 	if len(convStore) > convMax {
 		// 简单淘汰：删掉过期的；还超就删最旧的一小批。
@@ -83,6 +100,7 @@ func convPut(key string, st *convState) {
 		for k, v := range convStore {
 			if time.Since(v.updated) > convTTL {
 				delete(convStore, k)
+				dropped = append(dropped, retiredConv{*v, convExpiredWhy()})
 				continue
 			}
 			if first || v.updated.Before(oldestT) {
@@ -90,9 +108,94 @@ func convPut(key string, st *convState) {
 			}
 		}
 		if len(convStore) > convMax && oldestK != "" {
+			dropped = append(dropped, retiredConv{*convStore[oldestK], fmt.Sprintf("会话数超过 %d，淘汰最旧的", convMax)})
 			delete(convStore, oldestK)
 		}
 	}
+}
+
+// convSweep 清掉过期的会话状态。过期的本来也续接不上，以前要等 convTake 碰到它、或总数超
+// convMax 才删；开着自动删会话时，网页上那条要等到这里才删得掉（#128）。调度器每分钟跑一次。
+func convSweep() {
+	var expired []*convState
+	convMu.Lock()
+	for k, v := range convStore {
+		if time.Since(v.updated) > convTTL {
+			delete(convStore, k)
+			expired = append(expired, v)
+		}
+	}
+	convMu.Unlock()
+	for _, st := range expired {
+		convRetire(st, convExpiredWhy())
+	}
+}
+
+func convExpiredWhy() string {
+	return fmt.Sprintf("空闲超过 %d 分钟", int(convTTL.Minutes()))
+}
+
+// retiredConv 是一路不会再续接的会话：过期了、被淘汰或被顶掉、续接失败。
+type retiredConv struct {
+	st  convState
+	why string
+}
+
+var (
+	convRetireCh   = make(chan retiredConv, 512)
+	convRetireOnce sync.Once
+	// convRetireGap：两次删除之间隔一会儿，一次扫出一批过期会话时别一下子全打出去。
+	convRetireGap = time.Second
+)
+
+// convRetire：开了「自动删网页会话」时，把一路不再续接的多轮会话交给后台，删掉网页上那条（#128）。
+// 多轮会话要靠服务端留着才能续接，出完结果不能像单轮那样马上删，只能等它不会再续接了再删。
+// 只管池里的号、拿到过 cid 的：匿名会话没有 accountID、也不落账号，首轮就失败的没有 cid。
+// 不阻塞，队列满了就不删、记日志。别在拿着 convMu 的时候调。
+func convRetire(st *convState, why string) {
+	if st == nil || st.cid == "" || st.accountID == 0 || !rtCfg().AutoDeleteConversation {
+		return
+	}
+	convRetireOnce.Do(func() { go convRetireWorker() })
+	select {
+	case convRetireCh <- retiredConv{*st, why}:
+	default:
+		logf("[conv-autodel] 待删队列满了，会话 %s 留着", st.cid)
+	}
+}
+
+func convRetireWorker() {
+	for r := range convRetireCh {
+		deleteRetiredConv(r.st, r.why)
+		time.Sleep(convRetireGap)
+	}
+}
+
+// deleteRetiredConv 用账号现在的 cookie 删：会话可能是一个多小时前建的，1PSIDTS 早就换过了。
+// 号已经从池里删掉或停用了就不删。走账号绑定的出口、占一个出口名额，跟发对话一样。
+func deleteRetiredConv(st convState, why string) {
+	a := accountByID(st.accountID)
+	if a == nil || a.Status != "enabled" {
+		logf("[conv-autodel] 账号 #%d 不在池里或已停用，会话 %s 留着", st.accountID, st.cid)
+		return
+	}
+	prefer := a.ProxyID
+	if prefer == 0 {
+		prefer = st.proxyID
+	}
+	p, ok, err := acquireSlot(prefer)
+	if !ok {
+		logf("[conv-autodel] 拿不到出口，会话 %s 留着：%v", st.cid, err)
+		return
+	}
+	defer releaseSlot(p.ID)
+	xsrf, err := getXSRF(a.Cookie, a.AuthUser, p.URL)
+	if err != nil {
+		logf("[conv-autodel] 账号 #%d 取不到 XSRF，会话 %s 留着：%v", a.ID, st.cid, err)
+		return
+	}
+	logf("[conv-autodel] 账号 #%d 的多轮会话 %s %s，删掉", a.ID, st.cid, why)
+	deleteConversation(st.cid, a.Cookie, extractSAPISID(a.Cookie), xsrf, p.URL, a.AuthUser)
 }
 
 // canonicalMessages retains the semantic message structure, including tools.
@@ -606,6 +709,8 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
 	if err != nil {
 		// The old head was consumed before generation; an ambiguous failure must
 		// not restore it because the upstream may already have advanced.
+		// 客户端重试会另起新会话，这一路就废了。首轮失败的没有 cid，convRetire 不管。
+		convRetire(conv, "续接失败")
 		return "", nil, res, err
 	}
 	text := extractResponseText(res.Raw)
@@ -647,9 +752,11 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
 		}
 	}
 	if text == "" && len(toolCalls) == 0 && dropped != "" {
+		convRetire(conv, "回复里只有解析不了的 tool_call")
 		return "", nil, res, fmt.Errorf("upstream reply had only an unparseable tool_call block (%s; raw %d bytes)", dropped, len(res.Raw))
 	}
 	if text == "" && len(toolCalls) == 0 {
+		convRetire(conv, "回复没有内容")
 		return "", nil, res, fmt.Errorf("upstream returned no content frame (raw %d bytes)", len(res.Raw))
 	}
 	// Save the exact logical assistant turn, including tool calls. Only the new
