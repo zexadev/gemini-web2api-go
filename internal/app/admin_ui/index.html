@@ -1085,7 +1085,7 @@ const RT_GROUPS = [
     title: '会话与账号',
     fields: [
       { k: 'auto_delete_conversation', label: '自动删网页会话', type: 'bool',
-        hint: '出完结果自动删掉 gemini.google.com 上留下的这条会话，免得登录号里堆一堆。只登录态生效，异步 best-effort，删失败不影响响应' },
+        hint: '出完结果自动删掉 gemini.google.com 上留下的这条会话，免得登录号里堆一堆。开着服务端多轮续接时，等多轮会话不再续接（空闲 90 分钟、续接失败）再删。只登录态生效，异步 best-effort，删失败不影响响应' },
       { k: 'temporary_chat', label: '临时对话', type: 'bool',
         hint: '走网页端原生「临时对话」（inner[45]=1）：会话压根不进账号的会话列表、不用于训练，比「自动删网页会话」更干净，还省掉那次删除请求。只登录态有意义；开了「服务端多轮续接」时不生效（临时对话不留列表，多轮要靠服务端留会话）' },
       { k: 'multi_turn', label: '服务端多轮续接', type: 'bool',
@@ -2696,8 +2696,8 @@ const I18N_EN = {
   'Key 至少 20 字符': 'Key must be at least 20 characters',
   'Key 已更新': 'Key updated',
   '自动删网页会话': 'Auto-delete web chat',
-  '出完结果自动删掉 gemini.google.com 上留下的这条会话，免得登录号里堆一堆。只登录态生效，异步 best-effort，删失败不影响响应':
-    'Automatically deletes the conversation on gemini.google.com after completion to prevent account clutter. Logged-in only, asynchronous best-effort; deletion failure does not affect the response',
+  '出完结果自动删掉 gemini.google.com 上留下的这条会话，免得登录号里堆一堆。开着服务端多轮续接时，等多轮会话不再续接（空闲 90 分钟、续接失败）再删。只登录态生效，异步 best-effort，删失败不影响响应':
+    'Automatically deletes the conversation on gemini.google.com after completion to prevent account clutter. With server-side multi-turn on, a multi-turn conversation is deleted once it can no longer be continued (90 idle minutes, a failed continuation). Logged-in only, asynchronous best-effort; deletion failure does not affect the response',
   '临时对话': 'Temporary chat',
   '走网页端原生「临时对话」（inner[45]=1）：会话压根不进账号的会话列表、不用于训练，比「自动删网页会话」更干净，还省掉那次删除请求。只登录态有意义；开了「服务端多轮续接」时不生效（临时对话不留列表，多轮要靠服务端留会话）':
     'Uses web-native "Temporary Chat" (inner[45]=1): conversations never enter account history and are not used for training. Cleaner than auto-delete and eliminates the delete request. Effective only when logged in; inactive if "Server multi-turn resume" is enabled (temporary chat leaves no history, multi-turn requires server sessions)',
