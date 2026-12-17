@@ -432,6 +432,11 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 				UpstreamModel: mde.Reported, TotalMs: time.Since(t0).Milliseconds(),
 				Emitted: tracker.emitted, EmittedReasoning: rtracker.emitted}, err
 		}
+		if err == nil && statusCode == 200 && upstreamRejectedTooLarge(string(raw), len(prompt)) {
+			logf("[conv] 上游嫌请求太大直接拒了（正文 %d 字节），不重试", len(prompt))
+			lastErr = &PromptTooLongError{Bytes: len(prompt), HasCookie: conv.isLogin, UpstreamRejected: true}
+			break
+		}
 		if err != nil || statusCode != 200 || !hasContentFrame(string(raw)) {
 			if err == nil && statusCode == 200 {
 				lastErr = fmt.Errorf("续接无内容帧（会话可能已失效，raw %d 字节）", len(raw))

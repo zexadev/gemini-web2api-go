@@ -1163,6 +1163,12 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 				logf("账号 #%d 回 1061（Gemini 对这个号不可用），不重试", cookieID)
 				break
 			}
+			// 不是出口的问题，不记代理健康度
+			if upstreamRejectedTooLarge(string(raw), len(prompt)) {
+				logf("上游嫌请求太大直接拒了（正文 %d 字节），不重试", len(prompt))
+				lastErr = &PromptTooLongError{Bytes: len(prompt), HasCookie: cookieStr != "", UpstreamRejected: true}
+				break
+			}
 			lastErr = fmt.Errorf("upstream returned no content frame (raw %d bytes)", len(raw))
 			if pickedOK {
 				// 记进代理健康度：1155 跟出口质量强相关（干净出口 60+ 次 0 发生，

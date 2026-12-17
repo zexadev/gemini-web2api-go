@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -91,4 +92,39 @@ func prepareContextFile(prompt, latest string, budget int, cookie string, authus
 	logf("[context] prompt %d 字节超过 %d，已转成附件 %s", len(prompt), budget, contextFileName)
 	files := []fileRef{{Ref: ref, Name: contextFileName, Kind: 3, Mime: "text/plain"}}
 	return contextFilePrompt(latest, budget), files, true, nil
+}
+
+// promptRejectBytes：正文超过这么多字节时，上游的「直接拒绝」才按超长算（见 upstreamRejectedTooLarge）。
+// 8 月测到的内联墙在约 13 万字节，那时超过也只是被截断；比它小的请求从没见过被这样拒。
+const promptRejectBytes = 128000
+
+// upstreamRejectedTooLarge 判断上游是不是因为请求太大直接拒了。
+//
+// 拒绝的响应只有一帧 ["wrb.fr",null,null,null,null,[3]]，约 131 字节、没有内容帧
+// （3 = INVALID_ARGUMENT）。2026-12-17 Ultra 号 100 / 110 / 120 万字节正文 11 次全是它，
+// 原样重发还是它，按空响应重试只是白等几轮。只认后面不带 BardErrorInfo 的光秃秃的 [3]，
+// 而且正文要超过 promptRejectBytes：更小的请求碰上了，照旧按空响应重试。
+func upstreamRejectedTooLarge(raw string, promptBytes int) bool {
+	if promptBytes <= promptRejectBytes {
+		return false
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, `[["wrb.fr"`) {
+			continue
+		}
+		var rows [][]any
+		if json.Unmarshal([]byte(line), &rows) != nil {
+			continue
+		}
+		for _, row := range rows {
+			if len(row) < 6 || row[0] != "wrb.fr" {
+				continue
+			}
+			if code, ok := row[5].([]any); ok && len(code) == 1 && code[0] == float64(3) {
+				return true
+			}
+		}
+	}
+	return false
 }

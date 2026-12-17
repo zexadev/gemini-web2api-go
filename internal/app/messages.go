@@ -728,9 +728,15 @@ func parseToolChoice(tc interface{}) (string, string) {
 type PromptTooLongError struct {
 	Bytes, Budget int
 	HasCookie     bool // 有 cookie 却还超，说明附件那条路也没救回来
+	// UpstreamRejected：发出去了，上游嫌太大直接拒（见 upstreamRejectedTooLarge），Budget 不用。
+	UpstreamRejected bool
 }
 
 func (e *PromptTooLongError) Error() string {
+	if e.UpstreamRejected {
+		return fmt.Sprintf("prompt is too long: the upstream rejected the %d-byte message as too large. "+
+			"Shorten the conversation, the system prompt, or the tool definitions.", e.Bytes)
+	}
 	base := fmt.Sprintf(
 		"prompt is %d bytes, over the %d-byte per-request limit of the Gemini web "+
 			"protocol (the limit is on UTF-8 bytes, not tokens). The upstream silently "+
