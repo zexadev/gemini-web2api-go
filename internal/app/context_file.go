@@ -6,28 +6,21 @@ import (
 	"strings"
 )
 
-// 超长对话转文本附件。
+// 长对话怎么发：正文内联、转成 message.txt 附件，还是报超长。按账号档位分（2026-12-17 实测，
+// 每隔 1-2 万字节埋一个带编号的随机码，让模型全列出来，看断在哪；token 用 Gemma 3 分词器数）。
 //
-// 上游单请求约 13 万 UTF-8 字节封顶，超了从尾部静默截断且不报错 —— 而最新消息
-// 拼在末尾，被吃掉的正是用户刚问的那句。把历史改成附件发上去就绕开了这堵墙：
-// 请求体里只剩一句短指令，长度不再受限于对话本身。
+// 免费号（jSf9Qc 档位 1，4 Hydrogen）和匿名：模型总共只看约 11 万 token，正文和附件共用。
+//   - 纯正文：英文 48-50 万字节、中文 30-32 万、单字符碎 token 17-18 万，都在 10.7-11.7 万 token。
+//   - 附件不扩容：单个附件另有约 39 万字节的上限（不按 token，一长串破折号也断在那）；附件塞满时
+//     正文照样全读到，被挤掉的是附件尾部。转附件反而把最新内容放到最先被截的末尾。
+//   - 超了不报错，尾部（最新那问所在的地方）静默看不到。所以超过 freeContextTokens 直接报超长。
+//   - 匿名本来就转不了附件：能上传，对话里一引用就回 1100。
 //
-// 只有挂了 cookie 才行：匿名能把文件传上去，但在对话里引用会被服务端回 1100。
+// 付费号（只测过 Ultra，档位 6）：附件能读约 100 万 token（单个 550 万字节的附件读到 450-475 万，
+// 101-107 万 token；6 个 38 万全读），正文另有 promptInlineMaxBytes 那条线。所以正文超过
+// max_prompt_bytes 就转附件，总量超过 paidContextTokens 才报超长。
 //
-// **附件不是无限的：模型实际能看到的内容合计约 16 万字节。** 判据是总量固定
-// 260,417 字节、只挪暗号的绝对偏移 —— 121,836 处读得到、157,833 处读得到（3/3）、
-// 163,371 处读不到（0/3）。
-//
-// 这是**总预算**，不是每份附件各有额度：切成 7 份 10KB 的小文件后，第 3 份和第 5 份
-// 里的内容照样读得到，说明后面的附件确实被读；但把 260KB 切成 2 份 150KB，第 2 份里
-// 偏移 182K 处的内容仍然读不到。所以切分不解决问题，只是多传几次，已撤掉。
-//
-// 排除过的解释：不是异步摄取没跟上（上传后等 10 秒再引用，结果一样）；不是提问方式
-// 太弱（换三种指令，包括明确要求"从头到尾完整读一遍"，同样读不到）。
-//
-// 所以附件把可用长度从 13 万提到约 16 万 —— 它拆掉的是**请求体大小**那堵墙，
-// 紧接着就撞上**上下文总量**这堵墙。改善有限但真实，而且这段是我们可控的：
-// 超了明确报错，不像内联那样被上游静默截断。
+// 8 月测的是「正文 13 万字节、附件 16 万字节」，那是 3.6 Flash 时候的数，已经不成立。
 
 // contextFileName 是历史附件在模型那边显示的文件名，指令里会引用它。
 const contextFileName = "message.txt"
@@ -144,4 +137,72 @@ func inlinePromptBudget(setting int) int {
 		return promptInlineMaxBytes
 	}
 	return setting
+}
+
+// 上下文上限，按 o200k 数（见 tokenizer.go）。
+//
+// freeContextTokens：免费号 / 匿名实测断在 10.7-11.7 万 Gemma token。o200k ÷ Gemma 英文 0.93、
+// Go 代码 0.88、中文 1.12，9.5 万 o200k 最多相当于 10.8 万 Gemma（代码），还在线内。
+//
+// paidContextTokens：付费号附件读到 101-107 万 Gemma token（英文）。90 万 o200k 按代码的 0.88
+// 折算是 102 万，英文 97 万。
+const (
+	freeContextTokens = 95000
+	paidContextTokens = 900000
+)
+
+// largeContextTier 判断这个档位的号能不能把长对话转附件读到约 100 万 token。
+// Workspace 号（tierWorkspace）查不到数字档位，没测过，按以前的做法照旧转附件。
+// 档位查不到（0）按免费号算：宁可报超长，也不让免费号把尾部静默截掉。
+func largeContextTier(tier int) bool {
+	return tier > 1 || tier == tierWorkspace
+}
+
+// contextTokens 是判上下文上限用的 token 数。tokenizer 没加载上时 countTokens 按 4 字节一个算，
+// 中文（一个字 3 字节、约一个 token）会被少算，这里改按 3 字节一个，宁可早报错。
+func contextTokens(s string) int {
+	if !tokenizerOK || tokenizer == nil {
+		return len(s) / 3
+	}
+	return countTokens(s)
+}
+
+// freeContextError：免费号 / 匿名的正文超过 freeContextTokens 时返回错误，付费号和没超的返回 nil。
+// 字节数不超过上限时不用数：一个 token 至少一个字节。
+func freeContextError(prompt string, signedIn bool, tier int) *PromptTooLongError {
+	if (signedIn && largeContextTier(tier)) || len(prompt) <= freeContextTokens {
+		return nil
+	}
+	n := contextTokens(prompt)
+	if n <= freeContextTokens {
+		return nil
+	}
+	return &PromptTooLongError{Kind: limitFreeContext, Bytes: len(prompt), Tokens: n,
+		Budget: freeContextTokens, HasCookie: signedIn, Tier: tier}
+}
+
+// routePrompt 决定单轮请求的正文怎么发：attach 为真就转 message.txt；err 非 nil 就不发、报超长。
+//
+// 免费号 / 匿名一律内联，超过 freeContextTokens 报错（附件共用同一份额度，转了也没用），
+// 不看 max_prompt_bytes。付费号正文超过 max_prompt_bytes（夹到 promptInlineMaxBytes 以内）
+// 转附件，总量超过 paidContextTokens 报错。
+func routePrompt(prompt string, setting int, signedIn bool, tier int) (attach bool, err error) {
+	if !signedIn || !largeContextTier(tier) {
+		if e := freeContextError(prompt, signedIn, tier); e != nil {
+			return false, e
+		}
+		if len(prompt) > promptInlineMaxBytes {
+			return false, &PromptTooLongError{Kind: limitInlineMax, Bytes: len(prompt),
+				Budget: promptInlineMaxBytes, HasCookie: signedIn, Tier: tier}
+		}
+		return false, nil
+	}
+	if len(prompt) <= inlinePromptBudget(setting) {
+		return false, nil
+	}
+	if n := contextTokens(prompt); n > paidContextTokens {
+		return false, &PromptTooLongError{Kind: limitPaidContext, Bytes: len(prompt), Tokens: n,
+			Budget: paidContextTokens, HasCookie: true, Tier: tier}
+	}
+	return true, nil
 }

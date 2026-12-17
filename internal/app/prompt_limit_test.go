@@ -42,33 +42,43 @@ func longConversation(turns int) []map[string]interface{} {
 	return append(msgs, map[string]interface{}{"role": "user", "content": "读取一下 task.md"})
 }
 
+// 错误信息要说清为什么被拒、该怎么办，否则用户只会以为是我们坏了。都以 "prompt is too long"
+// 开头：Claude Code 之类的客户端按这个开头认超长、自动压缩上下文。
 func TestPromptOverLimitErrors(t *testing.T) {
-	withBudget(t, 20000) // 字节
-
-	prompt, _ := messagesToPrompt(longConversation(200), nil, nil)
-	if len(prompt) <= 20000 {
-		t.Fatalf("测试用例本身没超预算（%d 字节）", len(prompt))
-	}
-	// 错误信息要说清为什么被拒，否则用户只会以为是我们坏了
-	noCookie := error(&PromptTooLongError{Bytes: len(prompt), Budget: 20000})
-	for _, want := range []string{"truncates", "latest message", "not tokens"} {
-		if !strings.Contains(noCookie.Error(), want) {
-			t.Errorf("错误信息缺少 %q: %v", want, noCookie)
+	anon := &PromptTooLongError{Kind: limitFreeContext, Bytes: 600000, Tokens: 120000, Budget: freeContextTokens}
+	free := &PromptTooLongError{Kind: limitFreeContext, Bytes: 600000, Tokens: 120000, Budget: freeContextTokens, HasCookie: true, Tier: 1}
+	unknown := &PromptTooLongError{Kind: limitFreeContext, Bytes: 600000, Tokens: 120000, Budget: freeContextTokens, HasCookie: true}
+	paid := &PromptTooLongError{Kind: limitPaidContext, Bytes: 5000000, Tokens: 1000000, Budget: paidContextTokens, HasCookie: true, Tier: 6}
+	inline := &PromptTooLongError{Kind: limitInlineMax, Bytes: 750000, Budget: promptInlineMaxBytes, HasCookie: true}
+	rejected := &PromptTooLongError{Kind: limitUpstreamRejected, Bytes: 1000000}
+	for _, e := range []*PromptTooLongError{anon, free, unknown, paid, inline, rejected} {
+		if !strings.HasPrefix(e.Error(), "prompt is too long") {
+			t.Errorf("没以 prompt is too long 开头：%v", e)
 		}
 	}
-	// 没 cookie 时这不是死路，要告诉用户导一个进来就能走附件
-	for _, want := range []string{"Cookie pool", "attachment"} {
-		if !strings.Contains(noCookie.Error(), want) {
-			t.Errorf("没 cookie 时该提示导入 cookie，缺 %q: %v", want, noCookie)
+	for e, wants := range map[*PromptTooLongError][]string{
+		// 匿名不是死路：付费号能读到 90 万 token
+		anon: {"120000 tokens > 95000", "anonymous", "latest message", "Cookie pool", "900000"},
+		// 免费号转附件没用，别让人以为是我们没转
+		free:    {"free Google account", "attachments share the same budget", "Shorten"},
+		unknown: {"could not be checked"},
+		paid:    {"1000000 tokens > 900000", "Shorten"},
+		inline:  {"750000 bytes", "700000-byte", "greeting"},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(e.Error(), want) {
+				t.Errorf("错误信息缺少 %q：%v", want, e)
+			}
 		}
 	}
-	// 有 cookie 却还超 = 附件那条路也没救回来，就别再让人去导 cookie 了
-	withCookie := error(&PromptTooLongError{Bytes: len(prompt), Budget: 20000, HasCookie: true})
-	if strings.Contains(withCookie.Error(), "Cookie pool") {
-		t.Error("已经有 cookie 了还提示去导 cookie")
+	// 已经是登录号了，就别再让人去导 cookie
+	for _, e := range []*PromptTooLongError{free, unknown, paid} {
+		if strings.Contains(e.Error(), "Cookie pool") {
+			t.Errorf("登录号还提示去导 cookie：%v", e)
+		}
 	}
-	if !strings.Contains(withCookie.Error(), "Shorten") {
-		t.Error("有 cookie 时该提示压缩内容")
+	if strings.Contains(free.Error(), "could not be checked") {
+		t.Error("查到了档位的免费号不该说查不到")
 	}
 }
 
@@ -86,14 +96,14 @@ func TestPromptUnderLimitUntouched(t *testing.T) {
 	}
 }
 
-// 0 = 关掉检查，退回旧行为（原样发出，由上游从尾部截断）。
+// 拼 prompt 时从不裁剪，max_prompt_bytes 填 0 也一样：超长在发请求时判（见 routePrompt）。
 func TestPromptLimitDisabled(t *testing.T) {
 	withBudget(t, 0)
 	msgs := longConversation(200)
 
 	got, _ := messagesToPrompt(msgs, nil, nil)
 	if len(got) < 20000 {
-		t.Error("关掉检查后不该有任何裁剪")
+		t.Error("拼 prompt 时不该有任何裁剪")
 	}
 }
 

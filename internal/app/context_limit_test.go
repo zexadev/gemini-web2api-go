@@ -42,6 +42,10 @@ func withLimitTestAccount(t *testing.T, tier int, configure func(*RuntimeConfig)
 		switch {
 		case r.URL.Path == "/app":
 			return generationPage(200, "", `{"SNlM0e":"tok:1234567890"}`)(r)
+		case r.URL.Query().Get("rpcids") == "jSf9Qc" && tier == 0: // 查不到档位
+			return generationPage(500, "", "")(r)
+		case r.URL.Query().Get("rpcids") == "jSf9Qc" && tier == tierWorkspace:
+			return generationPage(200, "", `[["wrb.fr","jSf9Qc",null,null,null,[7,null,[["type.googleapis.com/assistant.boq.bard.application.BardErrorInfo",[1007]]]],"generic"]]`)(r)
 		case r.URL.Query().Get("rpcids") == "jSf9Qc":
 			return generationPage(200, "", testFrame(t, fmt.Sprintf(`[%d,[],false]`, tier)))(r)
 		case r.URL.Query().Get("rpcids") == "GzXR5e":
@@ -162,8 +166,12 @@ func TestInlineCapAppliesWhateverTheSetting(t *testing.T) {
 	}
 }
 
-// 匿名转不了附件，正文超过硬上限直接报错，不发出去。
+// 匿名转不了附件：token 没超（一长串破折号，75 万字节才一万多 token）但正文超过硬上限，直接报错，不发出去。
 func TestInlineCapAnonymousRejected(t *testing.T) {
+	initTokenizer()
+	if !tokenizerOK {
+		t.Skip("tokenizer 没加载上")
+	}
 	calls := 0
 	withGenerationPage(t, false, func(r *http.Request) (*http.Response, error) {
 		calls++
@@ -175,7 +183,7 @@ func TestInlineCapAnonymousRejected(t *testing.T) {
 	if hasCookie() {
 		t.Skip("测试库里还有别的号")
 	}
-	_, err := streamGenerateOnce(strings.Repeat("word ", 150000), "", ModelConfig{Mode: 1}, nil, nil, nil, nil)
+	_, err := streamGenerateOnce(strings.Repeat("-", 750000), "", ModelConfig{Mode: 1}, nil, nil, nil, nil)
 	var ptl *PromptTooLongError
 	if !errors.As(err, &ptl) || ptl.Kind != limitInlineMax || calls != 0 {
 		t.Fatalf("匿名 75 万字节应直接报超长：err=%v 请求了 %d 次", err, calls)
@@ -195,5 +203,155 @@ func TestInlineCapMultiTurn(t *testing.T) {
 	var ptl *PromptTooLongError
 	if !errors.As(err, &ptl) || ptl.Kind != limitInlineMax || calls != 0 {
 		t.Fatalf("多轮 75 万字节应直接报超长：err=%v 发了 %d 次", err, calls)
+	}
+}
+
+func TestRoutePrompt(t *testing.T) {
+	initTokenizer()
+	if !tokenizerOK {
+		t.Skip("tokenizer 没加载上")
+	}
+	mid := strings.Repeat("word ", 60000)   // 30 万字节、6 万 token
+	over := strings.Repeat("word ", 120000) // 60 万字节、12 万 token
+	huge := strings.Repeat("word ", 920000) // 460 万字节、92 万 token
+	dashes := strings.Repeat("-", 750000)   // 75 万字节、一万多 token
+	const inline, attach = "内联", "转附件"
+	type acct struct {
+		name     string
+		signedIn bool
+		tier     int
+	}
+	anon, free, unknown := acct{"匿名", false, 0}, acct{"免费号", true, 1}, acct{"查不到档位", true, 0}
+	paid, workspace := acct{"付费号", true, 6}, acct{"Workspace", true, tierWorkspace}
+	for _, c := range []struct {
+		a       acct
+		prompt  string
+		setting int
+		want    any // inline / attach / promptLimit
+	}{
+		// 免费号 / 匿名不看 max_prompt_bytes：没超 token 上限就内联，不转附件
+		{anon, mid, 128000, inline},
+		{free, mid, 128000, inline},
+		{unknown, mid, 128000, inline},
+		{anon, over, 128000, limitFreeContext},
+		{free, over, 128000, limitFreeContext},
+		{unknown, over, 0, limitFreeContext},
+		{free, dashes, 0, limitInlineMax},
+		// 付费号：超过 max_prompt_bytes 转附件，0 按 70 万算
+		{paid, mid, 128000, attach},
+		{paid, mid, 0, inline},
+		{paid, over, 128000, attach},
+		{paid, dashes, 0, attach},
+		{paid, huge, 128000, limitPaidContext},
+		{workspace, mid, 128000, attach},
+		{workspace, huge, 128000, limitPaidContext},
+	} {
+		gotAttach, err := routePrompt(c.prompt, c.setting, c.a.signedIn, c.a.tier)
+		var got any = inline
+		var ptl *PromptTooLongError
+		switch {
+		case errors.As(err, &ptl):
+			got = ptl.Kind
+		case err != nil:
+			got = err
+		case gotAttach:
+			got = attach
+		}
+		if got != c.want {
+			t.Errorf("%s，%d 字节，max_prompt_bytes=%d：got %v want %v", c.a.name, len(c.prompt), c.setting, got, c.want)
+		}
+	}
+}
+
+// 免费号：正文超过 max_prompt_bytes 也照样内联发出去，不上传附件（附件跟正文共用额度，转了只会让
+// 最新内容落到最先被截的尾部）；超过 token 上限在发任何东西之前就报错。
+func TestFreeAccountInlinesInsteadOfAttaching(t *testing.T) {
+	initTokenizer()
+	if !tokenizerOK {
+		t.Skip("tokenizer 没加载上")
+	}
+	for _, c := range []struct {
+		name     string
+		tier     int
+		prompt   string
+		wantSent int // 发出去的 f.req 至少多长，0 = 不该发
+		wantUp   int
+	}{
+		{"免费号 30 万字节", 1, strings.Repeat("word ", 60000), 300000, 0},
+		{"免费号 60 万字节", 1, strings.Repeat("word ", 120000), 0, 0},
+		{"查不到档位 60 万字节", 0, strings.Repeat("word ", 120000), 0, 0},
+		{"付费号 30 万字节", 6, strings.Repeat("word ", 60000), 1, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			uploads := stubContextUpload(t)
+			var sent []int
+			id, _ := withLimitTestAccount(t, c.tier, func(rc *RuntimeConfig) { rc.MaxPromptBytes = 128000 },
+				func(r *http.Request) (*http.Response, error) {
+					if err := r.ParseForm(); err != nil {
+						return nil, err
+					}
+					sent = append(sent, len(r.PostForm.Get("f.req")))
+					return generationPage(200, "", okRaw)(r)
+				})
+			_, err := streamGenerateOnce(c.prompt, "", ModelConfig{Mode: 1, PinAccountID: id}, nil, nil, nil, nil)
+			if len(*uploads) != c.wantUp {
+				t.Errorf("上传了 %v，应为 %d 个", *uploads, c.wantUp)
+			}
+			if c.wantSent == 0 {
+				var ptl *PromptTooLongError
+				if !errors.As(err, &ptl) || ptl.Kind != limitFreeContext || len(sent) != 0 {
+					t.Fatalf("应在发出前报超长：err=%v 发了 %v", err, sent)
+				}
+				return
+			}
+			if err != nil || len(sent) != 1 || sent[0] < c.wantSent {
+				t.Fatalf("err=%v 发出的 f.req 长度 %v，应至少 %d", err, sent, c.wantSent)
+			}
+			if c.wantUp > 0 && sent[0] > 100000 {
+				t.Fatalf("转了附件，发出去的正文不该还有 %d", sent[0])
+			}
+		})
+	}
+}
+
+// 多轮不转附件：免费号超过 token 上限不发；付费号正文超过 max_prompt_bytes 照样内联发。
+func TestMultiTurnContextByTier(t *testing.T) {
+	initTokenizer()
+	if !tokenizerOK {
+		t.Skip("tokenizer 没加载上")
+	}
+	for _, c := range []struct {
+		name   string
+		tier   int
+		prompt string
+		send   bool
+	}{
+		{"免费号 60 万字节", 1, strings.Repeat("word ", 120000), false},
+		{"付费号 60 万字节", 6, strings.Repeat("word ", 120000), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var sent []int
+			id, cookie := withLimitTestAccount(t, c.tier, func(rc *RuntimeConfig) { rc.MaxPromptBytes = 128000 },
+				func(r *http.Request) (*http.Response, error) {
+					if err := r.ParseForm(); err != nil {
+						return nil, err
+					}
+					sent = append(sent, len(r.PostForm.Get("f.req")))
+					return generationPage(200, "", okRaw)(r)
+				})
+			conv := &convState{cookie: cookie, sapisid: extractSAPISID(cookie), isLogin: true,
+				accountID: id, proxyID: 99901201}
+			_, err := streamGenerateConv(c.prompt, ModelConfig{Mode: 1}, conv, nil, nil)
+			if c.send {
+				if err != nil || len(sent) != 1 || sent[0] < len(c.prompt) {
+					t.Fatalf("付费号应内联发出：err=%v 发出 %v", err, sent)
+				}
+				return
+			}
+			var ptl *PromptTooLongError
+			if !errors.As(err, &ptl) || ptl.Kind != limitFreeContext || len(sent) != 0 {
+				t.Fatalf("免费号应在发出前报超长：err=%v 发出 %v", err, sent)
+			}
+		})
 	}
 }

@@ -830,7 +830,15 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			"anonymous uploads succeed but referencing them in a conversation is " +
 			"rejected upstream. Add a cookie in the admin panel (Cookie pool)"))
 	}
-	needCtxFile := len(prompt) > budget && cookieStr != ""
+	// 档位决定长对话怎么发（见 routePrompt），后面补防挂槽也要用。超长的在上传任何东西之前就报错。
+	tier := 0
+	if cookieStr != "" {
+		tier = accountTier(cookieStr, sapisid, xsrfToken, proxyURL, authUser)
+	}
+	needCtxFile, limitErr := routePrompt(prompt, rtCfg().MaxPromptBytes, cookieStr != "", tier)
+	if limitErr != nil {
+		return attrib(limitErr)
+	}
 
 	var (
 		pendingRefs []fileRef
@@ -887,16 +895,6 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		prompt = ctxPrompt
 		files = append(files, ctxFiles...)
 	}
-	if len(prompt) > budget {
-		kind := limitPromptBytes
-		if budget == promptInlineMaxBytes {
-			kind = limitInlineMax
-		}
-		return attrib(&PromptTooLongError{
-			Kind: kind, Bytes: len(prompt), Budget: budget, HasCookie: cookieStr != "",
-		})
-	}
-
 	if mc.ToolOption == toolOptionGIF {
 		prompt = gifPrompt(prompt)
 	}
@@ -966,10 +964,6 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	inner[96] = 0
 	if tw != thinkingNormal {
 		inner[96] = 1
-	}
-	tier := 0
-	if cookieStr != "" {
-		tier = accountTier(cookieStr, sapisid, xsrfToken, proxyURL, authUser)
 	}
 	applyNoHangSlots(inner, mc.Mode, cookieStr != "", tier, tw)
 	// 媒体工具开关。填了服务端就换后端模型出图/出乐（响应里带产物引用，字节要另取）。

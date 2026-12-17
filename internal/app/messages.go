@@ -702,67 +702,65 @@ func parseToolChoice(tc interface{}) (string, string) {
 	return "auto", ""
 }
 
-// PromptTooLongError 表示 prompt 超过了单次请求能塞的上限。
+// PromptTooLongError 表示 prompt 超过了能读的上限，请求没发出去（或者上游嫌太大直接拒了）。
 //
-// 为什么是报错而不是我们自己截：上游超限时**从尾部静默截断**且不报错，而最新
-// 消息拼在末尾，所以被吃掉的正好是用户刚问的那句 —— 模型只看到前面的系统前言，
-// 回一句通用开场白，既不答题也不调工具。
+// 为什么是报错而不是照发：超了上游不报错。免费号 / 匿名从尾部静默截断，而最新消息拼在末尾，
+// 被吃掉的正好是用户刚问的那句；付费号正文太大时整段提问被丢，只回一句问候。两种都是答非
+// 所问的 200，客户端看不出来。
 //
-// 也不自己丢历史：那仍然是静默丢数据，只是换了个地方丢。客户端以为整段都发出去
-// 了，模型却忘了东西，答案微妙地错而没人知道。报 context_length_exceeded 是
-// OpenAI 兼容客户端认得的信号，agentic 客户端收到会自己压缩上下文再试 ——
-// 它比我们盲丢最旧的几段聪明得多。
+// 也不自己丢历史：那仍然是静默丢数据，只是换了个地方丢。报 context_length_exceeded 是
+// OpenAI 兼容客户端认得的信号，agentic 客户端收到会自己压缩上下文再试。文案以
+// "prompt is too long" 开头，跟 Anthropic 的超长报错同一个开头，转接 Claude Code 时也认得。
 //
-// **为什么按字节而不是按 token 判**：静态 IP 上把中英文对齐到同一字节数实测，
-// 两者的墙落在完全相同的位置 —— 约 129,950 字节各 3/3 通过、135,990 字节各 1/3、
-// 141,920 字节各 1/3；而同一批请求的 tiktoken 计数差了 1.9 倍（英文 24,273 对
-// 中文 46,591）。按 token 设阈值的话，同一个数字对英文太松、对中文卡在真实容量的
-// 三分之一左右。
-//
-// 顺带排除了"墙在传输层"：prompt 进 f.req 要先 JSON 再 urlencode，中文每个字节
-// 变成 %XX（3 倍膨胀）、英文基本原样，两者的线上体积差近 3 倍却撞同一堵墙，
-// 所以计的是 prompt 内容的字节数，不是请求体大小。
-//
-// 真要撑住长上下文得走另一条路：把内容转成文件附件。但那需要登录态（匿名能上传、
-// 对话里引用会被服务端回 1100 拒绝），所以现在只能报错。
+// 各条上限的实测见 context_file.go。
 type PromptTooLongError struct {
-	Kind          promptLimit
-	Bytes, Budget int
-	HasCookie     bool // 有 cookie 却还超，说明附件那条路也没救回来
+	Kind      promptLimit
+	Bytes     int
+	Tokens    int  // 按 token 判的才有
+	Budget    int  // 撞上的上限，单位跟着 Kind（字节或 token）
+	HasCookie bool // 用的是登录号
+	Tier      int  // 登录号的档位，0 = 没查到
 }
 
 // promptLimit 是 PromptTooLongError 撞上的是哪条上限，各有各的文案。
 type promptLimit int
 
 const (
-	limitPromptBytes      promptLimit = iota // max_prompt_bytes，Budget 是它的值
-	limitUpstreamRejected                    // 发出去了，上游嫌太大直接拒（见 upstreamRejectedTooLarge），Budget 不用
-	limitInlineMax                           // 正文硬上限 promptInlineMaxBytes，Budget 是它
+	limitFreeContext      promptLimit = iota + 1 // 免费号 / 匿名的上下文（freeContextTokens）
+	limitPaidContext                             // 付费号连附件的总量（paidContextTokens）
+	limitInlineMax                               // 正文硬上限（promptInlineMaxBytes）
+	limitUpstreamRejected                        // 发出去了，上游嫌太大直接拒（见 upstreamRejectedTooLarge），Budget 不用
 )
 
+const shortenHint = " Shorten the conversation, the system prompt, or the tool definitions."
+
 func (e *PromptTooLongError) Error() string {
-	if e.Kind == limitUpstreamRejected {
-		return fmt.Sprintf("prompt is too long: the upstream rejected the %d-byte message as too large. "+
-			"Shorten the conversation, the system prompt, or the tool definitions.", e.Bytes)
-	}
-	if e.Kind == limitInlineMax {
+	switch e.Kind {
+	case limitUpstreamRejected:
+		return fmt.Sprintf("prompt is too long: the upstream rejected the %d-byte message as too large.", e.Bytes) + shortenHint
+	case limitInlineMax:
 		return fmt.Sprintf("prompt is too long: the message is %d bytes, over the %d-byte cap on a single message. "+
 			"Past about 770,000 bytes the upstream drops the whole message without an error and replies "+
-			"with a generic greeting, so this request is rejected instead. "+
-			"Shorten the conversation, the system prompt, or the tool definitions.", e.Bytes, e.Budget)
+			"with a generic greeting, so this request is rejected instead.", e.Bytes, e.Budget) + shortenHint
+	case limitPaidContext:
+		return fmt.Sprintf("prompt is too long: about %d tokens > %d maximum. A paid Google account reads "+
+			"about this much from the conversation attachment and silently stops after it, so this request "+
+			"is rejected instead.", e.Tokens, e.Budget) + shortenHint
 	}
-	base := fmt.Sprintf(
-		"prompt is %d bytes, over the %d-byte per-request limit of the Gemini web "+
-			"protocol (the limit is on UTF-8 bytes, not tokens). The upstream silently "+
-			"truncates from the end, which would drop your latest message and produce an "+
-			"unrelated answer, so this request is rejected instead.",
-		e.Bytes, e.Budget)
+	who := "anonymous requests"
+	switch {
+	case e.HasCookie && e.Tier == 0:
+		who = "this Google account (its plan could not be checked, so the free-account limit was applied)"
+	case e.HasCookie:
+		who = "a free Google account"
+	}
+	msg := fmt.Sprintf("prompt is too long: about %d tokens > %d maximum for %s. Past that the upstream "+
+		"silently drops the end of the prompt, which is where your latest message is, so this request is "+
+		"rejected instead. Sending the history as an attachment does not help: attachments share the same budget.",
+		e.Tokens, e.Budget, who)
 	if !e.HasCookie {
-		// 没 cookie 时这不是死路：导一个进来就能走附件，长度限制基本就没了。
-		// 不说这句的话用户只会以为"这项目撑不住长上下文"。
-		return base + " Add a Google account cookie in the admin panel (Cookie pool) — " +
-			"with one configured, oversized conversations are uploaded as a text " +
-			"attachment instead and this limit largely goes away."
+		return msg + fmt.Sprintf(" A paid Google account cookie in the admin panel (Cookie pool) raises the limit to about "+
+			"%d tokens; otherwise shorten the conversation, the system prompt, or the tool definitions.", paidContextTokens)
 	}
-	return base + " Shorten the conversation, the system prompt, or the tool definitions."
+	return msg + shortenHint
 }

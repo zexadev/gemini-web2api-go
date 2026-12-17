@@ -357,6 +357,10 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 	if conv.isLogin {
 		tier = accountTier(conv.cookie, conv.sapisid, xsrf, proxyURL, conv.authuser)
 	}
+	// 多轮不转附件。免费号 / 匿名超过上下文上限就报错；付费号只受正文硬上限管，callGeminiConv 判过了。
+	if e := freeContextError(prompt, conv.isLogin, tier); e != nil {
+		return &StreamResult{ProxyID: p.ID, ProxyName: p.Name, AccountID: conv.accountID}, e
+	}
 	applyNoHangSlots(inner, mc.Mode, conv.isLogin, tier, tw)
 
 	innerJSON, _ := json.Marshal(inner)
