@@ -1,8 +1,14 @@
 package app
 
 import (
+	"bytes"
+	"compress/gzip"
+	_ "embed"
+	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
+	"strconv"
 	"sync"
 	"unicode/utf8"
 
@@ -20,11 +26,58 @@ var (
 	tokenizerOK   bool
 )
 
+// o200kGz 是 o200k_base.tiktoken 的 gzip（gzip -9 -n），原文件取自
+// https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken，
+// 解压后 SHA-256 446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d（跟 openai/tiktoken
+// 里的 expected_hash 一致，测试会核对）。存 gzip 不存原文：原文 3.6MB 是文本，Windows 上 autocrlf
+// 检出会变成 \r\n，排名解析就挂了。
+//
+//go:embed o200k_base.tiktoken.gz
+var o200kGz []byte
+
+const o200kURL = "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken"
+
+// embeddedBpeLoader 从 o200kGz 读词表。tiktoken-go 默认的加载器启动时联网下载、缓存在临时目录，
+// 下不到 token 数就退回字节数估算，上限判断跟着偏（#148 起上限按 token 算）。别的编码照旧交给默认加载器。
+type embeddedBpeLoader struct{}
+
+func (embeddedBpeLoader) LoadTiktokenBpe(file string) (map[string]int, error) {
+	if file != o200kURL {
+		return tiktoken.NewDefaultBpeLoader().LoadTiktokenBpe(file)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(o200kGz))
+	if err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(zr)
+	if err != nil {
+		return nil, err
+	}
+	ranks := make(map[string]int, 200000)
+	for _, line := range bytes.Split(raw, []byte{'\n'}) {
+		if len(line) == 0 {
+			continue
+		}
+		tok, rank, ok := bytes.Cut(line, []byte{' '})
+		if !ok {
+			return nil, fmt.Errorf("o200k_base: bad line %q", line)
+		}
+		b, err := base64.StdEncoding.DecodeString(string(tok))
+		if err != nil {
+			return nil, err
+		}
+		n, err := strconv.Atoi(string(rank))
+		if err != nil {
+			return nil, err
+		}
+		ranks[string(b)] = n
+	}
+	return ranks, nil
+}
+
 func initTokenizer() {
 	tokenizerOnce.Do(func() {
-		// tiktoken-go 第一次加载会从远端下 o200k_base.tiktoken（约 3.6MB），
-		// 缓存到 ${TIKTOKEN_CACHE_DIR}，没设就是系统临时目录下的 data-gym-cache。
-		// docker 镜像里建议预先 docker build 时缓存。
+		tiktoken.SetBpeLoader(embeddedBpeLoader{})
 		t, err := tiktoken.GetEncoding("o200k_base")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[tokenizer] init failed (will fall back to chars/4): %v\n", err)
