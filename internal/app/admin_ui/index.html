@@ -1068,7 +1068,7 @@ const RT_GROUPS = [
       { k: 'default_model', label: '默认模型', type: 'select',
         hint: '客户端没传 model 时用哪个' },
       { k: 'max_prompt_bytes', label: 'Prompt 字节上限', type: 'int', min: 0, max: 10000000,
-        hint: '只管付费号：正文超过它就转成 message.txt 附件发（附件能读约 100 万 token），0 或超过 70 万都按 70 万算（付费号单条正文过了约 77 万字节会被上游整段丢掉）。匿名和免费号不看这一项：附件跟正文共用约 11 万 token，转了没用，超过约 9.5 万 token 直接返回 400 context_length_exceeded' },
+        hint: '只管付费号：正文超过它就转成 message.txt 附件发（附件能读约 100 万 token），0 或超过 70 万都按 70 万算（付费号单条正文过了约 77 万字节会被上游整段丢掉）。匿名和免费号不看这一项：附件跟正文共用约 11 万 token，转了没用，超过约 9 万 token 直接返回 400 context_length_exceeded' },
       { k: 'impersonate', label: 'TLS 指纹', type: 'text',
         hint: 'chrome_146 / chrome_144 / firefox_147 / safari_16_0 …' },
       { k: 'firefox_fingerprint', label: 'Firefox 指纹（实验）', type: 'bool',
@@ -2610,8 +2610,8 @@ const I18N_EN = {
     'Rolling 1-hour cap. A single egress was measured to get blocked at 80-180 requests, so the default takes the lower bound of 80. Running at a low rate can go much higher — 800 requests at 10/minute never got blocked.',
   '含首次；流式已吐字后不再重试': 'Includes the first attempt; no retry once streaming has begun emitting',
   '客户端没传 model 时用哪个': 'Which model to use when the client sends no model',
-  '只管付费号：正文超过它就转成 message.txt 附件发（附件能读约 100 万 token），0 或超过 70 万都按 70 万算（付费号单条正文过了约 77 万字节会被上游整段丢掉）。匿名和免费号不看这一项：附件跟正文共用约 11 万 token，转了没用，超过约 9.5 万 token 直接返回 400 context_length_exceeded':
-    'Paid accounts only: a message over this is sent as a message.txt attachment (about 1,000,000 tokens can be read from it). 0 or anything above 700,000 counts as 700,000 (on a paid account the upstream drops a single message over about 770,000 bytes whole). Anonymous and free accounts ignore it: attachments share the same budget of about 110,000 tokens with the message, so they do not help, and above about 95,000 tokens the request gets 400 context_length_exceeded',
+  '只管付费号：正文超过它就转成 message.txt 附件发（附件能读约 100 万 token），0 或超过 70 万都按 70 万算（付费号单条正文过了约 77 万字节会被上游整段丢掉）。匿名和免费号不看这一项：附件跟正文共用约 11 万 token，转了没用，超过约 9 万 token 直接返回 400 context_length_exceeded':
+    'Paid accounts only: a message over this is sent as a message.txt attachment (about 1,000,000 tokens can be read from it). 0 or anything above 700,000 counts as 700,000 (on a paid account the upstream drops a single message over about 770,000 bytes whole). Anonymous and free accounts ignore it: attachments share the same budget of about 110,000 tokens with the message, so they do not help, and above about 90,000 tokens the request gets 400 context_length_exceeded',
   '上游前端版本号。请求大面积失败时先看这里是不是过期了': 'Upstream frontend version number. When requests fail en masse, check here first for staleness',
   '每 6 小时从 /app 页面抓一次最新版本号，抓到就用抓到的。抓不到或格式不对就继续用上面钉的值':
     'Fetches the latest version number from the /app page every 6 hours and uses it if found. If nothing is fetched or the format is wrong, keeps using the pinned value above',

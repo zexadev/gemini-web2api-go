@@ -142,13 +142,14 @@ func inlinePromptBudget(setting int) int {
 
 // 上下文上限，按 o200k 数（见 tokenizer.go）。
 //
-// freeContextTokens：免费号 / 匿名实测断在 10.7-11.7 万 Gemma token。o200k ÷ Gemma 英文 0.93、
-// Go 代码 0.88、中文 1.12，9.5 万 o200k 最多相当于 10.8 万 Gemma（代码），还在线内。
+// freeContextTokens：免费号 / 匿名正文英文、中文、碎 token 断在 10.7-11.7 万 Gemma token，o200k ÷ Gemma
+// 英文 0.93、中文 1.12，都远在线内。紧的是 Go 代码：匿名内联 30 万字节（8.95 万 o200k）两次全读到，
+// 31.5 万字节（9.37 万）、32 万字节（9.50 万）都丢了末尾的码，所以取 9 万。
 //
 // paidContextTokens：付费号附件读到 101-107 万 Gemma token（英文）。90 万 o200k 按代码的 0.88
 // 折算是 102 万，英文 97 万。
 const (
-	freeContextTokens = 95000
+	freeContextTokens = 90000
 	paidContextTokens = 900000
 )
 

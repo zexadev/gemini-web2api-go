@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -58,7 +59,7 @@ func TestPromptOverLimitErrors(t *testing.T) {
 	}
 	for e, wants := range map[*PromptTooLongError][]string{
 		// 匿名不是死路：付费号能读到 90 万 token
-		anon: {"120000 tokens > 95000", "anonymous", "latest message", "Cookie pool", "900000"},
+		anon: {fmt.Sprintf("120000 tokens > %d", freeContextTokens), "anonymous", "latest message", "Cookie pool", "900000"},
 		// 免费号转附件没用，别让人以为是我们没转
 		free:    {"free Google account", "attachments share the same budget", "Shorten"},
 		unknown: {"could not be checked"},
