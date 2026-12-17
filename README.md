@@ -177,7 +177,7 @@ gemini-web2api-go v4.33.0
   Cookie:      none (anonymous)
   Proxy:       none (direct)
   Impersonate: chrome_146
-  Tokenizer:   tiktoken cl100k_base
+  Tokenizer:   tiktoken o200k_base
   Per-IP 限流: 并发=5 / RPM=30 / RPH=80
   Retry:       3x / 2s
 ```
@@ -507,15 +507,18 @@ curl http://127.0.0.1:8083/v1/chat/completions \
 （45 / 65 秒），带参考图时是按原图改的。
 
 **多轮上下文默认是把 `messages` 拼成单个 prompt 发的**（打开「设置」里的服务端多轮续接
-`multi_turn` 后，认出是续接就只发新增消息、历史留在服务端，见[配置](#配置)）。拼接的代价是每轮重发全部历史，于是撞上
-单次输入的长度墙：**约 13 万 UTF-8 字节**，超了上游**从尾部静默截断且不报错**——而最新
-消息拼在末尾，被吃掉的正是你刚问的那句，表现像"模型突然变笨"。
+`multi_turn` 后，认出是续接就只发新增消息、历史留在服务端，见[配置](#配置)）。拼接的代价是每轮重发全部历史，
+而模型能看多长取决于账号（2026-12 实测）：
 
-挂 cookie 时超长对话会自动转成 `message.txt` 附件发上去，绕开请求体那堵墙；**但附件
-另有一堵墙**：模型能看到的内容合计约 **16 万字节**，超出部分传上去了也读不到（实测总量
-固定、只挪暗号偏移：157,833 处读得到、163,371 处读不到；切成多份附件不涨额度）。
-所以挂 cookie 把可用长度从 13 万提到约 16 万，**真正的长对话仍需客户端自己压缩**。
-没挂 cookie 时直接返回 400 `context_length_exceeded`，不静默丢数据。
+| 账号 | 模型能看到多少 | 我们怎么发 |
+|---|---|---|
+| 匿名、免费号 | 约 11 万 token，正文和附件共用 | 一律放正文；超过约 9.5 万 token 返回 400 `context_length_exceeded` |
+| 付费号（只测过 Ultra） | 附件约 100 万 token | 正文超过「Prompt 字节上限」转成 `message.txt` 附件；超过约 90 万 token 返回 400 |
+
+超了上游**不报错**：免费号从尾部静默截断——而最新消息拼在末尾，被吃掉的正是你刚问的那句，表现像"模型突然变笨"；
+付费号单条正文超过约 77 万字节时整段被丢，只回一句问候。所以我们在发出之前判，超了就报 400，让客户端自己压缩上下文。
+免费号转附件没用（附件跟正文共用额度，转了反而把最新内容放到最先被截掉的末尾），所以只有付费号转附件。
+cookie 池里免费号和付费号混着放时，长对话挑到免费号会换付费号。token 用 o200k 分词器数，跟 Gemini 的数法差约 10%，上限留了余量。
 
 ## 配置
 
@@ -529,7 +532,7 @@ curl http://127.0.0.1:8083/v1/chat/completions \
 |---|---|
 | 默认模型 | 客户端没传 `model` 时用哪个 |
 | 每 slot 并发 / RPM / RPH | 限流额度，0 = 不限 |
-| Prompt 字节上限 | 超了：挂 cookie 时转成文本附件发（可用长度到约 16 万字节），没挂时返回 400 `context_length_exceeded`。都不静默截断。按 UTF-8 字节算（上游的墙跟 token 无关），默认 128000。0 = 不限 |
+| Prompt 字节上限 | 只管付费号：正文超过它就转成文本附件发（模型能读到约 100 万 token），默认 128000。0 或超过 70 万都按 70 万算——付费号单条正文过了约 77 万字节会被上游整段丢掉。匿名和免费号不看这一项，一律按约 9.5 万 token 判（附件跟正文共用额度，转了没用）。超限都返回 400 `context_length_exceeded`，不静默截断 |
 | 多轮（`multi_turn`） | 默认关。客户端每轮重发完整历史；匹配同一模型、工具配置和请求作用域内最长的已知历史前缀后，复用 Gemini 会话，只发送全部新增的用户消息或工具结果。支持普通聊天、function calling 和一批多条工具结果；图片输入和媒体模型不走续接。状态只保存在进程内，空闲 90 分钟或重启后需重建。不会扩大模型上下文窗口，也不提供 Google 模型缓存命中统计。 |
 | 自动删会话（`auto_delete_conversation`） | 默认关。开启后每次出完结果自动删掉 gemini.google.com 上留下的这条会话，免得登录账号里堆一堆。只登录态生效，异步 best-effort、删失败不影响响应。 |
 | 临时对话（`temporary_chat`） | 默认关。开启后走 Gemini 网页端原生「临时对话」：会话压根不进账号的会话列表、不用于模型训练，比「自动删会话」更干净，还省掉那次删除请求。只登录态有意义；开了「服务端多轮续接」时自动不生效（临时对话不留列表，多轮要靠服务端留会话）。视频和音乐例外：临时对话的会话查不到历史，而它们的产物只能从历史里取，所以这两种照常建会话，取回产物后自动删掉。 |
@@ -768,7 +771,7 @@ Chrome 指纹得有别的理由（比如担心长期账号画像），不能指�
 
 - **Prompt 和 response 内容永不入库**——只存元数据：模型、代理 ID、延迟、token 数、状态码、错误类型
 - 历史 `prompt_preview` / `response_preview` 列从老版本迁移时自动 DROP
-- Token 数用 [tiktoken-go](https://github.com/pkoukk/tiktoken-go) cl100k_base BPE 分词器精确计算（中英文都准），不是 `len/4` 估算
+- Token 数用 [tiktoken-go](https://github.com/pkoukk/tiktoken-go) o200k_base BPE 分词器计算，不是 `len/4` 估算（Gemini 的分词器没公开，跟它差约 10%）
 - Gemini 网页端不返回真 token 数（实测响应里没有任何 token/usage 字段，只能本地估算）
 - **检查更新由浏览器发起，服务端不联网查版本**：打开面板时浏览器请求 `api.github.com` 的 latest release（结果缓存 6 小时），所以配了代理池的部署不会因为查更新从本机 IP 出网。不想要可以在「关于」页关掉自动检查
 
@@ -785,7 +788,7 @@ Chrome 指纹得有别的理由（比如担心长期账号画像），不能指�
 | Function calling | ⚠️ | Prompt 级实现（让模型输出 ` ```tool_call``` ` 块，按 JSON 解析出完整调用），不是真协议层。**查私有数据/内部系统类可靠**，但 Gemini 自己能做的（如查天气）会被它直接回答，有副作用的动作（如发邮件）会被拒绝。**agentic 客户端（Codex 等）已可用**：4.11.0 前它们几十 KB 的系统提示会把工具指令冲没导致「已读乱回」，现已修复；4.12.0 起工具结果压成清爽成功/失败信号，弱模型不再因「命令无输出」误判失败而反复重试（实测同一任务从 26 轮循环降到 2-4 轮收尾）|
 | `tool_choice` | ⚠️ | `none` 完全不注入工具定义；`required` 和指定函数会加强制措辞、并把其余工具从 prompt 裁掉。但 prompt 级实现**无法真正强制**——实测模型自己答得上来的问题（天气、2+2）即使 `required` 也照样直接作答 |
 | `stream_options.include_usage` | ✅ | 在 `finish_reason` 之后补一个 `choices` 为空的 usage chunk |
-| `usage` token 数 | ✅ | tiktoken cl100k_base，与管理面板 requests 表同口径 |
+| `usage` token 数 | ✅ | tiktoken o200k_base，与管理面板 requests 表同口径 |
 | `n` > 1 | ❌ | 返回 400。上游只给一个候选，静默按 1 处理会让客户端少拿结果 |
 | 采样参数 | ➖ | `temperature` / `top_p` / `max_tokens` / `stop` / `seed` / `presence_penalty` / `frequency_penalty` **收下即忽略，不报错**。Gemini 网页协议没有这些旋钮 |
 | `response_format` / `logprobs` | ➖ | 未实现，收下即忽略 |
@@ -820,7 +823,7 @@ internal/app/              全部实现
   mcp_media.go             MCP 媒体工具：生图 / 音乐 / 视频
   sse.go                   SSE 写出器（懒发 header，失败仍能返回 502 JSON）
   ratelimit.go             每 IP slot 独立并发 / RPM / RPH 限流
-  tokenizer.go             tiktoken cl100k_base 单例
+  tokenizer.go             tiktoken o200k_base 单例
   apikey.go                API key（启动参数锁定 / 面板可轮换 双轨）
   db.go                    数据库 schema（SQLite / MySQL / PostgreSQL 共用）：sessions / requests / accounts / kv
   dbdialect.go             多数据库方言：SQL_DSN 选 MySQL / PostgreSQL，占位符改写
@@ -849,8 +852,8 @@ docker-compose.yml         单容器，默认拉 ghcr 镜像，sqlite 挂 volume
 - **登录态功能**：生图（`gemini-image`）、动图（`gemini-gif`）、音乐（`gemini-music`）、画布（`gemini-canvas`）、生视频（`gemini-video`，只有 Pro 号——免费号被内容政策拒）已实现；深度研究没实现（多步异步流程）
 - **Function calling**：prompt 级实现，模型不一定每次都按格式返回（OpenAI 真协议层我们做不到）
 - **多模态**：读图/读视频要挂 cookie；生图/音乐/画布/生视频挂 cookie 可用，其中生视频还要 Pro/付费号
-- **长上下文有两堵墙**：请求体约 13 万字节、附件约 16 万字节（后者是模型能看到的内容**总量**，切成多份附件不涨额度）。挂 cookie 只能把可用长度从 13 万提到约 16 万，真正的长对话仍需客户端自己压缩
-- **token 数**：用 tiktoken 估算（Gemini 真 tokenizer 未公开），跟真值偏差 ±20% 以内
+- **长上下文看账号**：匿名和免费号模型只看约 11 万 token（正文和附件共用，转附件不扩容），超过约 9.5 万 token 我们直接报 400；付费号转附件能读到约 100 万 token（只测过 Ultra）。免费号上真正的长对话仍需客户端自己压缩
+- **token 数**：用 tiktoken o200k_base 估算（Gemini 真 tokenizer 未公开），跟 Gemma 分词器对照偏差在 ±12% 以内（中文数多、代码数少）
 - **Cookie 有效性靠鉴权失败判断**：连续 3 次鉴权失败才自动停用（网络错误和 `/sorry` 拦截不算）。`last_ok_at` 只说明"这个 cookie 参与的请求成功过"，不等于它仍然有效——cookie 过期后 Gemini 不报错，只是把你当匿名用户，纯文本请求照样 200
 - **Chrome 导出的 cookie 可能续不了**：新版 Chrome 的 Device Bound Session Credentials 把会话绑在设备上，`__Secure-1PSIDTS` 换发会 401。用 Firefox 导出即可长期续命
 
@@ -917,8 +920,8 @@ Docker 用默认 bridge 网络时上游可能返回空内容（Google 拒绝某�
 
 ### 能当 Cursor / Dify / WorkBuddy 这类 agent 工具的后端吗？
 
-能接（OpenAI 兼容），纯聊天和写代码没问题；但网页端**单次请求约 13 万字节封顶**（挂 cookie 约 16 万），
-agent 工具一次塞几万字系统提示和历史时容易答非所问、看起来变笨——这是网页端模型的先天限制，不是接入方式的问题。
+能接（OpenAI 兼容），纯聊天和写代码没问题；但匿名和免费号模型只看约 11 万 token（超过约 9.5 万我们直接报 400），
+agent 工具一次塞几万字系统提示和历史，几轮就到——这是网页端模型的先天限制，不是接入方式的问题；付费号能到约 100 万 token。
 Function calling 是 prompt 级实现，模型不一定每次都按格式返回。
 
 ### 有 gemini-3.8-flash 吗？

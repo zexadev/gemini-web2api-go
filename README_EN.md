@@ -185,7 +185,7 @@ gemini-web2api-go v4.33.0
   Cookie:      none (anonymous)
   Proxy:       none (direct)
   Impersonate: chrome_146
-  Tokenizer:   tiktoken cl100k_base
+  Tokenizer:   tiktoken o200k_base
   Per-IP 限流: 并发=5 / RPM=30 / RPH=80
   Retry:       3x / 2s
 ```
@@ -469,9 +469,14 @@ Not returning a URL is deliberate — Gemini's artifact links need the cookie to
 
 **Switching models when image generation fails upstream**: during Google-side outages, `gemini-image` returns failure replies like "I encountered an error doing what you asked…" in bulk (the upstream still reports 4 Hydrogen, so it never got to the image step), and retries don't help. Set **On image failure, switch to** (`image_fallback_models`, comma-separated, e.g. `gemini-4-carbon,gemini-4-neon`) in Settings, and such a request is resent with these text models in order, with `Generate an image: ` put in front of the prompt, so the upstream switches to Nano Banana by itself. The reply has the same shape as a `gemini-image` reply (plus a `reasoning_content`). It only switches on paid accounts, and always on the account that just failed (Carbon / Neon requested on a free account are answered by Hydrogen). Refusals, GIFs and requests that already started streaming to the client are not switched; a switched request that answers with text but no image counts as a failure, and the next model is tried. Each switch adds about a minute and costs one more message of that model's quota. Empty by default (off). This rests on the #134 reporter's measurements (asking Carbon directly for an image during the outage: 10/10 images). Real upstream failures can't be reproduced on demand; the switch itself was tested on an Ultra account: once with text only and once with a reference image, both produced an image (45 / 65 seconds), and with the reference image the result was an edit of that image.
 
-**By default, multi-turn context is sent by flattening `messages` into a single prompt** (turn on server-side multi-turn, `multi_turn`, in Settings and a recognised continuation sends only new messages while the history stays server-side; see [Configuration](#configuration)). The cost of flattening is that every turn resends the whole history, which runs into the single-request length wall: about **130,000 UTF-8 bytes**. Past that the upstream **silently truncates from the tail without an error** — and since the newest message sits at the end, what gets eaten is exactly what you just asked, which reads as "the model suddenly got dumb".
+**By default, multi-turn context is sent by flattening `messages` into a single prompt** (turn on server-side multi-turn, `multi_turn`, in Settings and a recognised continuation sends only new messages while the history stays server-side; see [Configuration](#configuration)). The cost of flattening is that every turn resends the whole history, and how much of it the model can see depends on the account (measured December 2026):
 
-With a cookie, an over-long conversation is uploaded as a `message.txt` attachment instead, which gets around the request-body wall — **but the attachment has a wall of its own**: the model only ever sees about **160,000 bytes** of content in total; anything past that is uploaded but never read (measured with the total size held fixed and only the marker's offset moved: readable at 157,833, not readable at 163,371; splitting into several attachments does not raise the budget). So a cookie takes the usable length from 130K to about 160K — **a genuinely long conversation still has to be compacted by the client**. Without a cookie the request is rejected with 400 `context_length_exceeded` rather than losing data silently.
+| Account | What the model can see | What we do |
+|---|---|---|
+| Anonymous, free account | about 110,000 tokens, shared between the message and attachments | always send it in the message; above about 95,000 tokens return 400 `context_length_exceeded` |
+| Paid account (only Ultra tested) | about 1,000,000 tokens from an attachment | above the "Prompt byte cap", send the history as a `message.txt` attachment; above about 900,000 tokens return 400 |
+
+Past these limits the upstream **does not report an error**. A free account silently truncates from the tail — and since the newest message sits at the end, what gets eaten is exactly what you just asked, which reads as "the model suddenly got dumb". On a paid account, a single message over about 770,000 bytes is dropped whole and the reply is a generic greeting. So we check before sending and return 400, and the client compacts its context itself. Attachments don't help on a free account (they share the same budget, and moving the history there only puts the newest content at the end, where it is cut first), so only paid accounts get one. When the cookie pool mixes free and paid accounts, a long conversation that lands on a free account moves to a paid one. Tokens are counted with the o200k tokenizer, which differs from Gemini's own count by about 10%; the limits leave room for that.
 
 ## Configuration
 
@@ -485,7 +490,7 @@ Saving takes effect **immediately**, no restart. Values live in the database and
 |---|---|
 | Default model | used when the client doesn't send `model` |
 | Per-slot concurrency / RPM / RPH | rate limits, 0 = unlimited |
-| Prompt byte cap | over the cap: with a cookie the history is sent as a text attachment (usable length up to ~160,000 bytes), without one the request is rejected with 400 `context_length_exceeded`. Neither path truncates silently. Counted in UTF-8 bytes (the upstream limit is byte-based, not token-based), default 128000. 0 = unlimited |
+| Prompt byte cap | paid accounts only: a message over this is sent as a text attachment (the model reads about 1,000,000 tokens from it), default 128000. 0 or anything above 700,000 counts as 700,000 — on a paid account the upstream drops a single message over about 770,000 bytes whole. Anonymous and free accounts ignore this setting and are checked at about 95,000 tokens (attachments share the same budget, so moving the history there does not help). Over the limit returns 400 `context_length_exceeded`; nothing is truncated silently |
 | Multi-turn (`multi_turn`) | Off by default. The client resends full history each turn. The gateway matches the longest known history prefix within the same model, tool configuration and request scope, reuses the Gemini conversation, and sends all new user messages or tool results. Supports plain chat, function calling and batches of tool results; image input and media models use independent requests. State stays in process memory and expires after 90 idle minutes or a restart. Does not enlarge the model's context window or report Google's model cache hits. |
 | Auto-delete conversation (`auto_delete_conversation`) | off by default. When on, each finished request deletes the conversation it left on gemini.google.com, so signed-in accounts don't pile them up. Signed-in only; async best-effort, a failed delete doesn't affect the response. |
 | Temporary chat (`temporary_chat`) | off by default. When on, uses Gemini web's native **Temporary Chat** (`inner[45]=1`): the conversation never enters the account's chat list and isn't used for model training — cleaner than auto-delete, and it saves that extra delete request. Only meaningful signed-in; automatically inactive when server-side multi-turn is on (a temporary chat leaves no list entry, while multi-turn relies on the server keeping the conversation). Video and music are the exception: a temporary chat's history can't be read back, and their files can only be fetched from it, so these requests create a normal conversation and delete it once the files are retrieved. |
@@ -662,7 +667,7 @@ This does not change the blocking threshold, though: in a same-start comparison,
 
 - **Prompt and response bodies are never stored** — only metadata: model, proxy id, latency, token counts, status code, error type
 - Legacy `prompt_preview` / `response_preview` columns are dropped automatically when migrating from older versions
-- Token counts are computed with the [tiktoken-go](https://github.com/pkoukk/tiktoken-go) cl100k_base BPE tokenizer (accurate for both English and Chinese), not a `len/4` estimate
+- Token counts are computed with the [tiktoken-go](https://github.com/pkoukk/tiktoken-go) o200k_base BPE tokenizer, not a `len/4` estimate (Gemini's tokenizer is not public; this differs from it by about 10%)
 - Gemini's web app does not return real token counts (no token/usage field appears anywhere in the response), so local estimation is the only option
 - **The update check runs in your browser, not on the server**: opening the panel makes the browser request the latest release from `api.github.com` (cached for 6 hours), so a deployment with a proxy pool never reaches out from the host IP just to check versions. Automatic checking can be turned off on the About page
 
@@ -679,7 +684,7 @@ This does not change the blocking threshold, though: in a same-start comparison,
 | Function calling | ⚠️ | Prompt-level implementation (the model emits a ` ```tool_call``` ` block that we parse as JSON), not a real protocol layer. **Reliable for looking up private data or internal systems**, but anything Gemini can answer itself (the weather) gets answered directly, and side-effecting actions (sending email) are refused. **Agentic clients (Codex, etc.) now work**: before 4.11.0 their tens-of-KB system prompts buried our tool instructions and caused off-topic replies; fixed now. Since 4.12.0 tool results are condensed into a clear success/failure signal, so weak models no longer misread a no-output success as a failure and loop retrying (measured: the same task dropped from 26 loops to 2-4 before it concludes) |
 | `tool_choice` | ⚠️ | `none` injects no tool definitions at all; `required` and a named function add mandatory wording and drop the other tools from the prompt. A prompt-level layer **cannot truly force it** — in testing, questions the model can answer itself (weather, 2+2) were answered directly even under `required` |
 | `stream_options.include_usage` | ✅ | Emits a usage chunk with an empty `choices` array after `finish_reason` |
-| `usage` token counts | ✅ | tiktoken cl100k_base, the same basis as the panel's requests table |
+| `usage` token counts | ✅ | tiktoken o200k_base, the same basis as the panel's requests table |
 | `n` > 1 | ❌ | Returns 400. Upstream yields a single candidate; silently treating it as 1 would short-change the client |
 | Sampling params | ➖ | `temperature` / `top_p` / `max_tokens` / `stop` / `seed` / `presence_penalty` / `frequency_penalty` are **accepted and ignored, not rejected**. Gemini's web protocol has no such knobs |
 | `response_format` / `logprobs` | ➖ | Not implemented, accepted and ignored |
@@ -714,7 +719,7 @@ internal/app/              everything else
   mcp_media.go             MCP media tools: image / music / video
   sse.go                   SSE writer (lazy header, so early failures still return 502 JSON)
   ratelimit.go             per-IP-slot concurrency / RPM / RPH
-  tokenizer.go             tiktoken cl100k_base singleton
+  tokenizer.go             tiktoken o200k_base singleton
   apikey.go                API key (locked by flag / rotatable from the panel)
   db.go                    database schema (shared by SQLite / MySQL / PostgreSQL): sessions / requests / accounts / kv
   dbdialect.go             multi-database dialects: SQL_DSN selects MySQL / PostgreSQL, placeholder rewriting
@@ -743,8 +748,8 @@ docker-compose.yml         single container, pulls the ghcr image by default, sq
 - **Signed-in features**: image generation (`gemini-image`), animated GIFs (`gemini-gif`), music (`gemini-music`), canvas (`gemini-canvas`) and video generation (`gemini-video`, Pro accounts only — free accounts are refused by the content policy) are implemented; deep research is not (a multi-step async flow)
 - **Function calling**: prompt-level, the model doesn't always answer in the expected format (a real protocol layer isn't available to us)
 - **Multimodal**: image/video input needs a cookie. Image, music, canvas and video generation work with a cookie; video generation additionally needs a Pro/paid account
-- **Long context hits two walls**: ~130,000 bytes for the request body and ~160,000 bytes for attachments (the latter is the **total** amount of content the model can see — splitting it across several attachments does not raise the budget). A cookie only takes the usable length from 130K to ~160K; genuinely long conversations still have to be compacted by the client
-- **Token counts**: tiktoken estimates (Gemini's real tokenizer is not public), within about ±20% of the true value
+- **Long context depends on the account**: on anonymous and free accounts the model only sees about 110,000 tokens (shared between the message and attachments, so an attachment adds nothing), and we return 400 above about 95,000 tokens; a paid account reads about 1,000,000 tokens from an attachment (only Ultra tested). Genuinely long conversations on a free account still have to be compacted by the client
+- **Token counts**: tiktoken o200k_base estimates (Gemini's real tokenizer is not public), within about ±12% of the Gemma tokenizer (more for Chinese, fewer for code)
 - **Cookie validity is judged by auth failures**: an account is disabled automatically only after 3 consecutive auth failures (network errors and `/sorry` blocks don't count). `last_ok_at` only means "a request using this cookie succeeded", not that the cookie is still valid — an expired cookie doesn't error, Gemini just treats you as anonymous and plain text requests still return 200
 - **Cookies exported from Chrome may not renew**: recent Chrome Device Bound Session Credentials bind the session to the machine, and rotating `__Secure-1PSIDTS` then returns 401. Export from Firefox for a session that can be kept alive
 
@@ -818,10 +823,11 @@ With request logging enabled, `[conv] 续接命中` means the local session matc
 
 ### Can I use it as the backend for Cursor / Dify / WorkBuddy-style agents?
 
-You can connect them (it is OpenAI-compatible), and plain chat and coding work fine. But the web app caps a single
-request at roughly **130,000 bytes** (about 160,000 with a cookie); agent tools that push tens of kilobytes of system
-prompt and history per request will get off-topic answers and look "dumb" — a limit of the web model itself, not of
-the proxy. Function calling is prompt-level, so the model does not always answer in the expected format.
+You can connect them (it is OpenAI-compatible), and plain chat and coding work fine. But on anonymous and free accounts
+the model only sees about 110,000 tokens (above about 95,000 we return 400), and agent tools that push tens of kilobytes
+of system prompt and history per request reach that within a few turns — a limit of the web model itself, not of the
+proxy. Paid accounts go up to about 1,000,000 tokens.
+Function calling is prompt-level, so the model does not always answer in the expected format.
 
 ### Is gemini-3.8-flash available?
 
