@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/pkoukk/tiktoken-go"
 )
@@ -39,5 +40,44 @@ func countTokens(s string) int {
 	if !tokenizerOK || tokenizer == nil {
 		return len(s) / 4
 	}
-	return len(tokenizer.Encode(s, nil, nil))
+	n := 0
+	for len(s) > 0 {
+		cut := countChunkEnd(s, countChunkBytes)
+		n += len(tokenizer.Encode(s[:cut], nil, nil))
+		s = s[cut:]
+	}
+	return n
+}
+
+// countChunkBytes 是分块数 token 的块长。
+//
+// BPE 合并对一整段没有空白的长串是平方复杂度：实测 20 万个 "a" 要 15-24 秒，40 万个 "-"
+// 超过一分钟，而 usage 每个请求都要把 prompt 数一遍。按 2KB 一块数，同样的输入不到一秒。
+const countChunkBytes = 2048
+
+// countChunkEnd 返回下一块的长度：尽量断在后半块里最后一个「非空白后面的空格」前面。
+// 分词规则里空格归后面那个词，断在这里跟整段数的结果一样。换行不行：标点会把后面的换行
+// 吞成同一段（"{\r\n" 是一段），断在换行前会多数一个。没有这种空格才在字符边界硬切，
+// 每切一刀最多多数一两个 token。
+func countChunkEnd(s string, max int) int {
+	if len(s) <= max {
+		return len(s)
+	}
+	for i := max; i > max/2; i-- {
+		if s[i] == ' ' && !isCountSpace(s[i-1]) {
+			return i
+		}
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	if cut == 0 { // 不是 UTF-8，没有字符边界可找
+		cut = max
+	}
+	return cut
+}
+
+func isCountSpace(b byte) bool {
+	return b == ' ' || b == '\n' || b == '\t' || b == '\r'
 }
