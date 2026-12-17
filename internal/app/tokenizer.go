@@ -9,10 +9,11 @@ import (
 	"github.com/pkoukk/tiktoken-go"
 )
 
-// tiktoken cl100k_base — GPT-4 BPE。Gemini 真 tokenizer Google 没公开，
-// 但 BPE 层面规则相近，对中英混合都比 chars/4 准确得多（实测中文偏差 ±20% 内）。
+// tiktoken o200k_base（GPT-4o 那套 BPE）。Gemini 的分词器网页端没给，拿 Gemma 3 的
+// spiece.model 当近似，同一批文本 o200k ÷ Gemma：自然中文 1.12、中英混排 1.00、英文 0.93、
+// Go 代码 0.88。cl100k 对中文是 1.56，按它定上下文上限，中文只能用到真实容量的三分之二。
 //
-// 加载一次到内存（~5MB），后续 Encode 每次 ~微秒级。
+// 加载一次到内存，之后 Encode 按块数（见 countTokens）。
 var (
 	tokenizer     *tiktoken.Tiktoken
 	tokenizerOnce sync.Once
@@ -21,10 +22,10 @@ var (
 
 func initTokenizer() {
 	tokenizerOnce.Do(func() {
-		// tiktoken-go 第一次加载会从远端下 cl100k_base.tiktoken (~3MB)，
-		// 缓存到 ${TIKTOKEN_CACHE_DIR} 或 ${HOME}/.cache/tiktoken。
+		// tiktoken-go 第一次加载会从远端下 o200k_base.tiktoken（约 3.6MB），
+		// 缓存到 ${TIKTOKEN_CACHE_DIR}，没设就是系统临时目录下的 data-gym-cache。
 		// docker 镜像里建议预先 docker build 时缓存。
-		t, err := tiktoken.GetEncoding("cl100k_base")
+		t, err := tiktoken.GetEncoding("o200k_base")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[tokenizer] init failed (will fall back to chars/4): %v\n", err)
 			return
