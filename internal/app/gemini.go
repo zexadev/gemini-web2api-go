@@ -626,8 +626,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			return res, &pinnedAccountError{ID: mc.PinAccountID}
 		}
 		acct = a
-	} else if !anonFirstEligible(mc, len(pending) > 0) {
-		a, s, err := pickAccountForModel(mc, exclude)
+	} else if !anonFirstEligible(mc, len(pending) > 0) || tokensExceed(prompt, freeContextTokens) {
+		// 匿名优先也不走匿名：正文超过匿名的上限，只有付费号读得下
+		a, s, err := pickAccountForModel(mc, skipFreeAccountsFor(prompt, exclude))
 		if err != nil {
 			return &StreamResult{}, err
 		}
@@ -834,6 +835,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	tier := 0
 	if cookieStr != "" {
 		tier = accountTier(cookieStr, sapisid, xsrfToken, proxyURL, authUser)
+		noteAccountTier(cookieID, tier)
 	}
 	needCtxFile, limitErr := routePrompt(prompt, rtCfg().MaxPromptBytes, cookieStr != "", tier)
 	if limitErr != nil {

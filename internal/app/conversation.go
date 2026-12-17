@@ -356,6 +356,7 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 	tier := 0
 	if conv.isLogin {
 		tier = accountTier(conv.cookie, conv.sapisid, xsrf, proxyURL, conv.authuser)
+		noteAccountTier(conv.accountID, tier)
 	}
 	// 多轮不转附件。免费号 / 匿名超过上下文上限就报错；付费号只受正文硬上限管，callGeminiConv 判过了。
 	if e := freeContextError(prompt, conv.isLogin, tier); e != nil {
@@ -560,12 +561,17 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
 			// #20 匿名优先：模型不需要登录态时不占号（多轮已被 gate 限成无图无工具，附件
 			// 恒无，所以第二个参数传 false）。必须在调用前短路：挑号会更新
 			// last_used_at，调了不用等于白占一轮。
-			if !anonFirstEligible(mc, false) {
-				a, _, perr := pickAccountForModel(mc, exclude)
+			if !anonFirstEligible(mc, false) || tokensExceed(prompt, freeContextTokens) {
+				a, _, perr := pickAccountForModel(mc, skipFreeAccountsFor(prompt, exclude))
 				if perr != nil {
 					// 换号时已经没号可挑：上一个号是取不到 XSRF，就报它，别说成降级
 					var unusable *convAccountUnusableError
 					if try > 0 && errors.As(err, &unusable) {
+						break
+					}
+					// 上一个号是免费号、正文超了它的上限：报这个超长
+					var ptl *PromptTooLongError
+					if try > 0 && errors.As(err, &ptl) {
 						break
 					}
 					var last *ModelDowngradedError

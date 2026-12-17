@@ -134,6 +134,13 @@ func pickAccountForModel(mc ModelConfig, exclude map[int64]bool) (*CookieAccount
 // retryOnAnotherAccount 判断一次降级要不要换号重来，要的话先把这个号记进冷却和 exclude。
 // 匿名降级没号可换；已经吐过内容的不能重来（客户端会收到两遍）。
 func retryOnAnotherAccount(res *StreamResult, err error, mc ModelConfig, exclude map[int64]bool) bool {
+	// 免费号读不下这么长的正文（请求没发出去）：换个号，池里可能有付费号。指定了号的不换。
+	var ptl *PromptTooLongError
+	if errors.As(err, &ptl) && ptl.Kind == limitFreeContext && res != nil && res.AccountID > 0 && mc.PinAccountID == 0 {
+		exclude[res.AccountID] = true
+		logf("[context] 账号 #%d 是免费号，正文约 %d token 超过它的上限，换号", res.AccountID, ptl.Tokens)
+		return true
+	}
 	var mde *ModelDowngradedError
 	if !errors.As(err, &mde) || mde.AccountID == 0 {
 		return false

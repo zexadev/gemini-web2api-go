@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // 长对话怎么发：正文内联、转成 message.txt 附件，还是报超长。按账号档位分（2026-12-17 实测，
@@ -205,4 +206,73 @@ func routePrompt(prompt string, setting int, signedIn bool, tier int) (attach bo
 			Budget: paidContextTokens, HasCookie: true, Tier: tier}
 	}
 	return true, nil
+}
+
+// 免费号和付费号混着放的池子：长对话挑到免费号会报超长，换个付费号就成了。所以记下每个号最近
+// 一次查到的档位，正文超过免费号上限时挑号先跳过已知是免费号的；挑到还没查过档位的免费号、
+// 报了超长，再换号重来（见 retryOnAnotherAccount）。
+var seenTier sync.Map // account id → 最近一次查到的档位
+
+func noteAccountTier(id int64, tier int) {
+	if id > 0 {
+		seenTier.Store(id, tier)
+	}
+}
+
+func knownFreeAccount(id int64) bool {
+	v, ok := seenTier.Load(id)
+	return ok && v.(int) == 1
+}
+
+// tokensExceed 判断 s 是不是超过 limit 个 token（按 contextTokens 的口径），数到超了就停：
+// 挑号时只要知道超没超，几 MB 的正文不用数完。
+func tokensExceed(s string, limit int) bool {
+	if len(s) <= limit {
+		return false
+	}
+	if !tokenizerOK || tokenizer == nil {
+		return len(s)/3 > limit
+	}
+	n := 0
+	for len(s) > 0 {
+		cut := countChunkEnd(s, countChunkBytes)
+		if n += len(tokenizer.Encode(s[:cut], nil, nil)); n > limit {
+			return true
+		}
+		s = s[cut:]
+	}
+	return false
+}
+
+// skipFreeAccountsFor：正文超过免费号上限时，返回 exclude 再加上已知是免费号的号。跳过之后
+// 池里一个号都不剩就原样返回 exclude：挑到免费号照常报超长，不能因为没号可挑报成别的错。
+func skipFreeAccountsFor(prompt string, exclude map[int64]bool) map[int64]bool {
+	if !tokensExceed(prompt, freeContextTokens) {
+		return exclude
+	}
+	rows, err := getDB().Query(`SELECT id FROM accounts WHERE status='enabled'`)
+	if err != nil {
+		return exclude
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for id := range exclude {
+		out[id] = true
+	}
+	left := 0
+	for rows.Next() {
+		var id int64
+		if rows.Scan(&id) != nil {
+			continue
+		}
+		if knownFreeAccount(id) {
+			out[id] = true
+		} else if !out[id] {
+			left++
+		}
+	}
+	if left == 0 {
+		return exclude
+	}
+	return out
 }

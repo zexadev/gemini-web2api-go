@@ -355,3 +355,173 @@ func TestMultiTurnContextByTier(t *testing.T) {
 		})
 	}
 }
+
+// withTieredAccounts 往池里放几个号（按 tiers 给档位），都走同一个假出口；gen 收到的请求带着
+// 发请求那个号的 cookie。返回号的 id，顺序跟 tiers 一样（先加的先被挑）。
+func withTieredAccounts(t *testing.T, tiers []int, configure func(*RuntimeConfig),
+	gen func(r *http.Request) (*http.Response, error)) []int64 {
+	t.Helper()
+	if hasCookie() {
+		t.Skip("测试库里还有别的号")
+	}
+	tierOf := map[string]int{}
+	var ids []int64
+	for i, tier := range tiers {
+		cookie := fmt.Sprintf("SAPISID=tiered-%d-%s; OSID=test", i, strings.ReplaceAll(t.Name(), "/", "-"))
+		tierOf[cookie] = tier
+		id, err := accountAdd(fmt.Sprintf("tiered-%d", i), cookie, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bindAccountProxy(id, 99901201)
+		ids = append(ids, id)
+		t.Cleanup(func() {
+			_ = accountDelete(id)
+			invalidateXSRF(cookie)
+			tierMu.Lock()
+			delete(tierCache, xsrfKey(cookie, 0))
+			tierMu.Unlock()
+			seenTier.Delete(id)
+		})
+	}
+	withGenerationPage(t, false, func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Path == "/app":
+			return generationPage(200, "", `{"SNlM0e":"tok:1234567890"}`)(r)
+		case r.URL.Query().Get("rpcids") == "jSf9Qc":
+			return generationPage(200, "", testFrame(t, fmt.Sprintf(`[%d,[],false]`, tierOf[r.Header.Get("Cookie")])))(r)
+		case r.URL.Query().Get("rpcids") == "GzXR5e":
+			return generationPage(200, "", "[]")(r)
+		case strings.HasSuffix(r.URL.Path, "/StreamGenerate"):
+			return gen(r)
+		}
+		return nil, fmt.Errorf("unexpected request: %s", r.URL)
+	})
+	rtMu.Lock()
+	rtVal.RetryAttempts, rtVal.RetryDelaySec, rtVal.MaxPromptBytes = 1, 0, 128000
+	if configure != nil {
+		configure(&rtVal)
+	}
+	rtMu.Unlock()
+	return ids
+}
+
+func accountCookie(id int64) string {
+	if a := accountByID(id); a != nil {
+		return a.Cookie
+	}
+	return ""
+}
+
+// 免费号和付费号混着的池子：长对话挑到免费号就换号，最后由付费号转附件发出去；下一次直接跳过
+// 已知是免费号的。全是免费号时报免费号的超长，不能报成别的错。
+func TestLongPromptMovesToPaidAccount(t *testing.T) {
+	initTokenizer()
+	if !tokenizerOK {
+		t.Skip("tokenizer 没加载上")
+	}
+	long := strings.Repeat("word ", 120000) // 12 万 token
+	uploads := stubContextUpload(t)
+	var sentBy []string
+	ids := withTieredAccounts(t, []int{1, 6}, nil, func(r *http.Request) (*http.Response, error) {
+		sentBy = append(sentBy, r.Header.Get("Cookie"))
+		return generationPage(200, "", okRaw)(r)
+	})
+	free, paid := ids[0], ids[1]
+	res, err := streamGenerateWithFiles(long, "", ModelConfig{Mode: 1}, nil, nil, nil)
+	if err != nil || res.AccountID != paid || len(sentBy) != 1 || sentBy[0] != accountCookie(paid) || len(*uploads) != 1 {
+		t.Fatalf("应换到付费号转附件发出：err=%v 号=%v 发出 %d 次 上传 %v", err, res.AccountID, len(sentBy), *uploads)
+	}
+	// 第二次：免费号已知是免费号，连挑都不挑（挑号会把 last_used_at 记成现在）
+	if _, err := getDB().Exec(`UPDATE accounts SET last_used_at=0 WHERE id=?`, free); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := streamGenerateWithFiles(long, "", ModelConfig{Mode: 1}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if a := accountByID(free); a == nil || a.LastUsedAt != 0 {
+		t.Fatal("已知是免费号还去挑它")
+	}
+	// 短对话照常轮到免费号
+	if _, err := streamGenerateWithFiles("hi", "", ModelConfig{Mode: 1}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if a := accountByID(free); a == nil || a.LastUsedAt == 0 {
+		t.Fatal("短对话也跳过了免费号")
+	}
+}
+
+func TestLongPromptAllFreeAccounts(t *testing.T) {
+	initTokenizer()
+	if !tokenizerOK {
+		t.Skip("tokenizer 没加载上")
+	}
+	sent := 0
+	withTieredAccounts(t, []int{1, 1}, nil, func(r *http.Request) (*http.Response, error) {
+		sent++
+		return generationPage(200, "", okRaw)(r)
+	})
+	for i := 0; i < 2; i++ { // 第二次两个号都已知是免费号
+		_, err := streamGenerateWithFiles(strings.Repeat("word ", 120000), "", ModelConfig{Mode: 1}, nil, nil, nil)
+		var ptl *PromptTooLongError
+		if !errors.As(err, &ptl) || ptl.Kind != limitFreeContext || !ptl.HasCookie || sent != 0 {
+			t.Fatalf("第 %d 次：全是免费号应报免费号的超长：err=%v 发出 %d 次", i+1, err, sent)
+		}
+	}
+}
+
+// 匿名优先：短对话照样走匿名，长到匿名读不下的挑号（付费号转附件）。
+func TestAnonFirstLongPromptUsesAccount(t *testing.T) {
+	initTokenizer()
+	if !tokenizerOK {
+		t.Skip("tokenizer 没加载上")
+	}
+	stubContextUpload(t)
+	var sentBy []string
+	ids := withTieredAccounts(t, []int{6}, func(c *RuntimeConfig) { c.AnonFirst = true },
+		func(r *http.Request) (*http.Response, error) {
+			sentBy = append(sentBy, r.Header.Get("Cookie"))
+			return generationPage(200, "", okRaw)(r)
+		})
+	mc := Models["gemini-3.6-flash"]
+	if _, err := streamGenerateWithFiles("hi", "", mc, nil, nil, nil); err != nil || len(sentBy) != 1 || sentBy[0] != "" {
+		t.Fatalf("短对话应走匿名：err=%v 发出 %q", err, sentBy)
+	}
+	res, err := streamGenerateWithFiles(strings.Repeat("word ", 120000), "", mc, nil, nil, nil)
+	if err != nil || res.AccountID != ids[0] || len(sentBy) != 2 || sentBy[1] != accountCookie(ids[0]) {
+		t.Fatalf("长对话应挑付费号：err=%v 发出 %d 次", err, len(sentBy))
+	}
+}
+
+// 多轮新会话同样换号；全是免费号时报超长，不报成「没号可挑」。
+func TestMultiTurnLongPromptMovesToPaidAccount(t *testing.T) {
+	initTokenizer()
+	if !tokenizerOK {
+		t.Skip("tokenizer 没加载上")
+	}
+	for _, c := range []struct {
+		tiers []int
+		ok    bool
+	}{{[]int{1, 6}, true}, {[]int{1, 1}, false}} {
+		t.Run(fmt.Sprint(c.tiers), func(t *testing.T) {
+			resetConversationTestState(t)
+			var sent int
+			ids := withTieredAccounts(t, c.tiers, nil, func(r *http.Request) (*http.Response, error) {
+				sent++
+				return generationPage(200, "", okRaw)(r)
+			})
+			msgs := []map[string]interface{}{{"role": "user", "content": strings.Repeat("word ", 120000)}}
+			_, _, res, err := callGeminiConv(msgs, Models["gemini-3.5-flash-lite"], nil, nil, nil, nil)
+			if c.ok {
+				if err != nil || res.AccountID != ids[1] || sent != 1 {
+					t.Fatalf("应换到付费号发出：err=%v 发出 %d 次", err, sent)
+				}
+				return
+			}
+			var ptl *PromptTooLongError
+			if !errors.As(err, &ptl) || ptl.Kind != limitFreeContext || sent != 0 {
+				t.Fatalf("全是免费号应报超长：err=%v 发出 %d 次", err, sent)
+			}
+		})
+	}
+}
