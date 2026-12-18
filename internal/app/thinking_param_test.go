@@ -9,7 +9,7 @@ import (
 
 func TestEffortThinking(t *testing.T) {
 	for in, want := range map[string]thinkingChoice{
-		"": thinkingAsModel, "medium": thinkingAsModel, "MEDIUM": thinkingAsModel, "auto": thinkingAsModel,
+		"": thinkingAsModel, "medium": thinkingMid, "MEDIUM": thinkingMid, "auto": thinkingAsModel,
 		"none": thinkingOff, "minimal": thinkingOff, "low": thinkingOff, " Low ": thinkingOff,
 		"high": thinkingHigh, "xhigh": thinkingHigh, "HIGH": thinkingHigh,
 	} {
@@ -31,8 +31,8 @@ func TestGeminiThinking(t *testing.T) {
 		{"", n(0), thinkingOff},
 		{"", n(1024), thinkingHigh},
 		{"HIGH", nil, thinkingHigh},
-		{"low", n(4096), thinkingOff},     // thinkingLevel 优先
-		{"MEDIUM", n(0), thinkingAsModel}, // medium 也是「有值」，不回落到 budget
+		{"low", n(4096), thinkingOff}, // thinkingLevel 优先
+		{"MEDIUM", n(0), thinkingMid}, // medium 也是「有值」，不回落到 budget
 	} {
 		if got := geminiThinking(tc.level, tc.budget); got != tc.want {
 			t.Errorf("geminiThinking(%q, %v) = %v, want %v", tc.level, tc.budget, got, tc.want)
@@ -64,6 +64,11 @@ func TestWithThinking(t *testing.T) {
 		{"gemini-4-hydrogen-thinking", thinkingOff, "gemini-4-hydrogen"},
 		{"gemini-4-hydrogen-thinking", thinkingHigh, "gemini-4-hydrogen-thinking"},
 		{"gemini-4-hydrogen-thinking", thinkingAsModel, "gemini-4-hydrogen-thinking"},
+		{"gemini-helium", thinkingHigh, "gemini-helium-thinking"},
+		{"gemini-helium", thinkingMid, "gemini-helium-thinking-medium"},
+		{"gemini-helium", thinkingOff, "gemini-helium"},
+		{"gemini-helium-thinking-medium", thinkingHigh, "gemini-helium-thinking"},
+		{"gemini-helium-thinking", thinkingOff, "gemini-helium"},
 		{"gemini-4-argon-thinking-medium", thinkingHigh, "gemini-4-argon-thinking"},
 		{"gemini-4-argon-thinking-medium", thinkingOff, "gemini-4-argon"},
 		{"gemini-4-carbon", thinkingHigh, "gemini-4-carbon"}, // 没有 -thinking 版
@@ -92,15 +97,19 @@ func TestThinkingParamReachesUpstream(t *testing.T) {
 	for _, tc := range []struct {
 		path, body string
 		thinking   bool
+		thinkWire  int
 	}{
-		{"/v1/chat/completions", `{"model":"gemini-4-hydrogen","reasoning_effort":"high","messages":[{"role":"user","content":"hi"}]}`, true},
-		{"/v1/chat/completions", `{"model":"gemini-4-hydrogen","reasoning_effort":"medium","messages":[{"role":"user","content":"hi"}]}`, false},
-		{"/v1/chat/completions", `{"model":"gemini-4-hydrogen-thinking","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}`, false},
-		{"/v1/chat/completions", `{"model":"gemini-4-hydrogen","reasoning":{"effort":"high"},"messages":[{"role":"user","content":"hi"}]}`, false},
-		{"/v1/responses", `{"model":"gemini-4-hydrogen","reasoning":{"effort":"high","summary":"auto"},"input":"hi"}`, true},
-		{"/v1/responses", `{"model":"gemini-4-hydrogen-thinking","reasoning":{"effort":"low"},"input":"hi"}`, false},
-		{"/v1/responses", `{"model":"gemini-4-hydrogen-thinking","reasoning":{"summary":"auto"},"input":"hi"}`, true},
-		{"/v1/responses", `{"model":"gemini-4-hydrogen","reasoning_effort":"high","input":"hi"}`, false},
+		{"/v1/chat/completions", `{"model":"gemini-4-hydrogen","reasoning_effort":"high","messages":[{"role":"user","content":"hi"}]}`, true, thinkingExtended},
+		{"/v1/chat/completions", `{"model":"gemini-4-hydrogen","reasoning_effort":"medium","messages":[{"role":"user","content":"hi"}]}`, false, thinkingMedium},
+		{"/v1/chat/completions", `{"model":"gemini-4-hydrogen-thinking","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}`, false, thinkingNormal},
+		{"/v1/chat/completions", `{"model":"gemini-helium","reasoning_effort":"high","messages":[{"role":"user","content":"hi"}]}`, true, thinkingExtended},
+		{"/v1/chat/completions", `{"model":"gemini-helium","reasoning_effort":"medium","messages":[{"role":"user","content":"hi"}]}`, false, thinkingMedium},
+		{"/v1/chat/completions", `{"model":"gemini-4-hydrogen","reasoning":{"effort":"high"},"messages":[{"role":"user","content":"hi"}]}`, false, thinkingNormal},
+		{"/v1/responses", `{"model":"gemini-4-hydrogen","reasoning":{"effort":"high","summary":"auto"},"input":"hi"}`, true, thinkingExtended},
+		{"/v1/responses", `{"model":"gemini-4-hydrogen-thinking","reasoning":{"effort":"low"},"input":"hi"}`, false, thinkingNormal},
+		{"/v1/responses", `{"model":"gemini-4-hydrogen-thinking","reasoning":{"summary":"auto"},"input":"hi"}`, true, thinkingExtended},
+		{"/v1/responses", `{"model":"gemini-helium","reasoning":{"effort":"high","summary":"auto"},"input":"hi"}`, true, thinkingExtended},
+		{"/v1/responses", `{"model":"gemini-4-hydrogen","reasoning_effort":"high","input":"hi"}`, false, thinkingNormal},
 	} {
 		seen = ModelConfig{}
 		w := httptest.NewRecorder()
@@ -115,6 +124,9 @@ func TestThinkingParamReachesUpstream(t *testing.T) {
 		}
 		if seen.Thinking != tc.thinking {
 			t.Errorf("%s %s: thinking=%v, want %v", tc.path, tc.body, seen.Thinking, tc.thinking)
+		}
+		if seen.thinkWire() != tc.thinkWire {
+			t.Errorf("%s %s: thinkWire=%d, want %d", tc.path, tc.body, seen.thinkWire(), tc.thinkWire)
 		}
 	}
 

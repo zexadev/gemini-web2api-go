@@ -1,6 +1,6 @@
 # gemini-web2api-go
 
-**Gemini web → OpenAI-compatible API.** A self-hosted proxy that turns the free [gemini.google.com](https://gemini.google.com) web app into `/v1/chat/completions` — **no Google API key, no paid quota**. Single Go binary, real Chrome TLS fingerprint, cookie pool with automatic renewal, proxy pool, built-in admin dashboard, SQLite / MySQL / PostgreSQL. Image, music, canvas and video generation (`/v1/videos`) included. Models track the web app, **Gemini 4 Hydrogen** (any signed-in account), **4 Neon** and **4 Carbon** (formerly 4 Argon) (paid account) included.
+**Gemini web → OpenAI-compatible API.** A self-hosted proxy that turns the free [gemini.google.com](https://gemini.google.com) web app into `/v1/chat/completions` — **no Google API key, no paid quota**. Single Go binary, real Chrome TLS fingerprint, cookie pool with automatic renewal, proxy pool, built-in admin dashboard, SQLite / MySQL / PostgreSQL. Image, music, canvas and video generation (`/v1/videos`) included. Models track the web app, **Gemini Helium** (formerly 4 Hydrogen; any signed-in account), **4 Neon** and **4 Carbon** (formerly 4 Argon) (paid account) included.
 
 <img src="docs/banner.svg" alt="gemini-web2api-go — Gemini web to OpenAI-compatible API, native Gemini API and MCP" width="100%">
 
@@ -92,7 +92,7 @@ The projects most often compared with this one are the Python [Sophomoresty/gemi
 
 **Models**
 - `gemini-3.6-flash` and `gemini-3.5-flash-lite` work anonymously, web search included (anonymously `gemini-3.6-flash` goes through the web app's Auto, which sends each question to 4 Hydrogen or 3.5 Flash-Lite, see [Models](#models))
-- `gemini-4-hydrogen` works with any Google account's cookie (free accounts included)
+- `gemini-helium` (legacy ID `gemini-4-hydrogen`) works with any Google account's cookie (free accounts included)
 - `gemini-4-neon` (successor of 3.1 Pro) and `gemini-4-carbon` (formerly 4 Argon) need a cookie from a paid / Ultra account
 - Every model has a `-thinking` variant (extended thinking), available with a cookie
 - The old names `gemini-3.1-pro` and `gemini-4-argon` still work and land on 4 Neon and 4 Carbon
@@ -361,33 +361,38 @@ The frontend is a single HTML file and Chart.js is embedded in the binary, **not
 
 ## Models
 
-Models follow the Gemini web app's model picker (the list comes from `batchexecute?rpcids=otAQ7b`). Upstream reshuffled in 2026-11:
-a paid account's picker now lists **Auto (3.5 Flash-Lite) / 4 Hydrogen / 4 Neon / 4 Carbon**. 4 Neon took over 3.1 Pro's slot,
-4 Carbon is 4 Argon renamed, and 3.6 Flash is gone. The 2026-11-30 web redesign left free accounts and anonymous users with a single "Auto" entry. What each identity actually gets (measured 2026-11-19 / 11-30):
+Models follow the Gemini web app's model picker (the list comes from `batchexecute?rpcids=otAQ7b`). Upstream reshuffled in 2026-11
+and renamed **4 Hydrogen** to **Gemini Helium** in 2026-12. A paid account's picker now lists **Auto (3.5 Flash-Lite) / Helium / 4 Neon / 4 Carbon**.
+`gemini-helium` is the canonical ID; `gemini-4-hydrogen` remains as a compatibility alias. 4 Neon took over 3.1 Pro's slot,
+4 Carbon is 4 Argon renamed, and 3.6 Flash is gone. The 2026-11-30 web redesign left free accounts and anonymous users with a single "Auto" entry. What each identity actually gets (measured 2026-11-19 / 11-30; Helium verified 2026-12-18):
 
-| Identity | Flash route (`gemini-3.6-flash` / `gemini-4-hydrogen`) | `gemini-4-neon` | `gemini-4-carbon` |
+| Identity | Flash route (`gemini-3.6-flash` / `gemini-helium`) | `gemini-4-neon` | `gemini-4-carbon` |
 |---|---|---|---|
-| Anonymous | `gemini-3.6-flash` goes through Auto: 4 Hydrogen or 3.5 Flash-Lite depending on the question; `gemini-4-hydrogen` not exposed | not exposed | not exposed |
-| Free account cookie | **4 Hydrogen** (no High tier for thinking) | unverified (on 11-17 a free account's request hung until timeout) | switched to 4 Hydrogen |
-| Paid / Ultra account cookie | **4 Hydrogen** (thinking is the High tier) | **4 Neon** | **4 Carbon** |
+| Anonymous | `gemini-3.6-flash` goes through Auto: Helium or 3.5 Flash-Lite depending on the question; `gemini-helium` not exposed | not exposed | not exposed |
+| Free account cookie | **Helium** (no High tier for thinking) | unverified (on 11-17 a free account's request hung until timeout) | switched to Helium |
+| Paid / Ultra account cookie | **Helium** (thinking is the High tier) | **4 Neon** | **4 Carbon** |
 
-The same request parameters get different models anonymously and signed in; the project switches them depending on whether a cookie is attached. `gemini-3.5-flash-lite` is always 3.5 Flash-Lite anonymously, but a free account's cookie gets 4 Hydrogen; if you want Flash-Lite while the pool has accounts, turn on anonymous-first (`anon_first`).
+The same request parameters get different models anonymously and signed in; the project switches them depending on whether a cookie is attached. `gemini-3.5-flash-lite` is always 3.5 Flash-Lite anonymously, but a free account's cookie gets Helium; if you want Flash-Lite while the pool has accounts, turn on anonymous-first (`anon_first`).
 
 | Model | Description |
 |---|---|
-| `gemini-3.6-flash` | Default. Anonymously it goes through the web app's Auto (4 Hydrogen or 3.5 Flash-Lite, picked per question); 4 Hydrogen with a cookie |
-| `gemini-3.5-flash-lite` | Fast and lightweight. Actually 4 Hydrogen with a free account's cookie |
-| `gemini-4-hydrogen` | 4 Hydrogen, **needs a cookie** (free accounts work) |
-| `gemini-3.8-flash` | Legacy name, same route as `gemini-4-hydrogen`. `gemini-3.7-flash` remains an alias |
-| `gemini-4-carbon` | 4 Carbon (most complex work; renamed upstream from 4 Argon), **needs a cookie from a PAID/Ultra Gemini account** (free accounts get switched to 4 Hydrogen) |
+| `gemini-3.6-flash` | Default. Anonymously it goes through the web app's Auto (Helium or 3.5 Flash-Lite, picked per question); Helium with a cookie |
+| `gemini-3.5-flash-lite` | Fast and lightweight. Actually Helium with a free account's cookie |
+| `gemini-helium` | Gemini Helium (replacing 4 Hydrogen), **needs a cookie** (free accounts work) |
+| `gemini-4-hydrogen` | Legacy ID, kept as a compatibility alias for `gemini-helium`; **needs a cookie** |
+| `gemini-3.8-flash` | Legacy name, same route as `gemini-helium`. `gemini-3.7-flash` remains an alias |
+| `gemini-4-carbon` | 4 Carbon (most complex work; renamed upstream from 4 Argon), **needs a cookie from a PAID/Ultra Gemini account** (free accounts get switched to Helium) |
 | `gemini-4-argon` | Legacy name, same route as `gemini-4-carbon` |
 | `gemini-4-neon` | 4 Neon (deeper analysis; took over 3.1 Pro's slot), **needs a cookie from a PAID/Ultra Gemini account** |
 | `gemini-3.1-pro` | Legacy name, same route as `gemini-4-neon` |
 | `gemini-3.6-flash-thinking` | Flash route with extended thinking; **needs a cookie** |
 | `gemini-3.5-flash-lite-thinking` | 3.5 Flash-Lite with extended thinking; **needs a cookie** |
-| `gemini-4-hydrogen-thinking` | 4 Hydrogen with extended thinking: High tier with `reasoning_content` on paid accounts, normal tier only on free accounts. **Needs a cookie** |
+| `gemini-helium-thinking` | Helium High thinking: includes `reasoning_content` on paid accounts, normal tier only on free accounts. **Needs a cookie** |
+| `gemini-helium-thinking-medium` | Helium Medium thinking; server-side thinking with no `reasoning_content`. **Needs a cookie** |
+| `gemini-4-hydrogen-thinking` / `gemini-4-hydrogen-thinking-medium` | Legacy Hydrogen IDs, kept as High / Medium compatibility aliases |
 | `gemini-4-neon-thinking` | 4 Neon with extended thinking. **Currently answers at the normal tier**, for the same reason as Carbon (see below). **Needs a PAID/Ultra account cookie**. `gemini-3.1-pro-thinking` is the legacy name |
-| `gemini-3.8-flash-thinking` | Legacy name, same as `gemini-4-hydrogen-thinking` (`gemini-3.7-flash-thinking` is an alias) |
+| `gemini-3.8-flash-thinking` | Legacy name, same as `gemini-helium-thinking` (`gemini-3.7-flash-thinking` is an alias) |
+| `gemini-4-neon-thinking-medium` | 4 Neon Medium thinking; server-side thinking with no `reasoning_content`. **Needs a PAID/Ultra account cookie** |
 | `gemini-4-argon-thinking` | Carbon with extended thinking. **Currently answers at the normal tier**: the request parameter that keeps Carbon from hanging also disables the thinking tier, and the two can't be combined yet. **Needs a PAID/Ultra account cookie** |
 | `gemini-4-argon-thinking-medium` | Carbon at the Medium thinking tier (upstream Medium, no `reasoning_content`); **needs a PAID/Ultra account cookie** (the request carries the same parameter as above; whether Medium still takes effect is unverified) |
 | `gemini-image` | Image generation (Nano Banana); base64 output; **needs a cookie** |
@@ -396,7 +401,7 @@ The same request parameters get different models anonymously and signed in; the 
 | `gemini-canvas` | Canvas: generates an interactive HTML document (returned inline as a ```html block); **needs a cookie** |
 | `gemini-video` | Video generation (async, tens of seconds to a few minutes); base64 MP4 output; **needs a Pro/paid account** (free accounts are refused by the upstream content policy) |
 
-With `strict_model` enabled, the names from before and after the upstream renames accept each other: `gemini-3.6-flash` / `gemini-3.8-flash` accept `4 Hydrogen`, `gemini-4-argon` accepts `4 Carbon`, `gemini-4-carbon` also accepts `4 Argon`, and `gemini-3.1-pro` / `gemini-4-neon` accept both `3.1 Pro` and `4 Neon`; an explicit `gemini-4-hydrogen` request only accepts `4 Hydrogen`. When Auto sends an anonymous `gemini-3.6-flash` request to 3.5 Flash-Lite, `strict_model` treats it as a downgrade; so does a `gemini-3.5-flash-lite` request on a free account's cookie, which gets 4 Hydrogen. Hydrogen exposes the web app's normal and extended/High tiers, not the official API's `xhigh` tier.
+With `strict_model` enabled, `gemini-helium` accepts the upstream names `Helium`, `Helium High` and `Helium Medium`; the legacy `gemini-4-hydrogen` ID accepts both `4 Hydrogen` and the current Helium names. The old Flash / Hydrogen names remain compatible. `gemini-4-argon` accepts `4 Carbon`, `gemini-4-carbon` also accepts `4 Argon`, and `gemini-3.1-pro` / `gemini-4-neon` accept both `3.1 Pro` and `4 Neon`. When Auto sends an anonymous `gemini-3.6-flash` request to 3.5 Flash-Lite, `strict_model` treats it as a downgrade; so does a `gemini-3.5-flash-lite` request on a free account's cookie, which gets Helium. Helium exposes the web app's normal, Medium and extended/High tiers, not the official API's `xhigh` tier.
 
 Without a cookie, `/v1/models` returns only `gemini-3.6-flash` and `gemini-3.5-flash-lite`, and asking for a login-only model fails with an explanation. An anonymous request for one is always silently downgraded to 3.5 Flash-Lite — better to fail at model selection than to hand back a reply that "succeeded" but isn't that model.
 
@@ -406,11 +411,12 @@ The `-thinking` variants are the web UI's "extended thinking" switch, orthogonal
 
 | Value | Effect |
 |---|---|
+| `medium` | upstream Medium via `*-thinking-medium` for Helium / Hydrogen / Neon |
 | `none` / `minimal` / `low`, `thinkingBudget: 0` | the plain model (a `-thinking` name is switched back to the plain one too) |
 | `high` / `xhigh`, a positive `thinkingBudget` | the `-thinking` variant |
-| `medium`, not set, `thinkingBudget: -1` | no change; the model name decides |
+| not set, `thinkingBudget: -1` | no change; the model name decides |
 
-`medium` is not mapped to the upstream Medium tier: it is OpenAI's default, and some clients send it even when nothing was chosen; the Medium tier also hasn't been verified on Hydrogen yet. Models without a `-thinking` variant (such as `gemini-4-carbon` and the media models) and anonymous requests ignore these parameters. The `model` in the response is still the name you requested. For Neon / Carbon, `high` currently behaves like the `-thinking` names: you get the normal tier (see "Can I use Gemini 4 Carbon (formerly 4 Argon) through this? How?" below). Codex CLI doesn't send an effort for these model names by default; it only does once `model_reasoning_effort` is set in its config.
+For Helium / Hydrogen / Neon, `medium` now maps to the upstream Medium tier; it is server-side thinking and does not return `reasoning_content`. Models without a corresponding Medium variant (such as `gemini-4-carbon` and media models) and anonymous requests do not enable this tier. The `model` in the response is still the name you requested. For Neon / Carbon, `high` currently behaves like the `-thinking` names: you get the normal tier (see "Can I use Gemini 4 Carbon (formerly 4 Argon) through this? How?" below). Codex CLI doesn't send an effort for these model names by default; it only does once `model_reasoning_effort` is set in its config.
 
 The old names `gemini-3.5-flash`, `gemini-3.5-flash-thinking`, `gemini-3.5-flash-thinking-lite`, `gemini-auto` and `gemini-flash-lite` were **removed** (they now return 400): the backend has no entries for them, and keeping them only suggested there were five distinct models to choose from.
 
@@ -418,7 +424,7 @@ The old names `gemini-3.5-flash`, `gemini-3.5-flash-thinking`, `gemini-3.5-flash
 
 ### Reasoning chain (`reasoning_content`)
 
-Models with extended thinking on (such as `gemini-4-hydrogen-thinking` on a paid account) emit their own reasoning before answering. The project exposes it
+Models with extended thinking on (such as `gemini-helium-thinking` on a paid account) emit their own reasoning before answering. The project exposes it
 as `reasoning_content`, the de-facto standard field, so clients like newapi, Cherry
 Studio and ChatBox render it as a collapsible "thinking" panel. The normal tier produces no reasoning chain,
 and a very easy question may produce none even with thinking on; the field is then omitted entirely.
@@ -805,10 +811,10 @@ spread requests across exits with the proxy pool rather than adding accounts.
 
 ### What do I get with a free account versus Pro / paid?
 
-Anonymous (no cookie): `gemini-3.6-flash` and `gemini-3.5-flash-lite`, web search included. The former goes through the web app's Auto (4 Hydrogen or 3.5 Flash-Lite per question); the latter is always 3.5 Flash-Lite.
-A free account's cookie additionally unlocks 4 Hydrogen (`gemini-4-hydrogen`; `gemini-3.6-flash` / `gemini-3.8-flash` land on it too), the `-thinking` variants (no High tier on free accounts),
+Anonymous (no cookie): `gemini-3.6-flash` and `gemini-3.5-flash-lite`, web search included. The former goes through the web app's Auto (Helium or 3.5 Flash-Lite per question); the latter is always 3.5 Flash-Lite.
+A free account's cookie additionally unlocks Helium (`gemini-helium`; legacy ID `gemini-4-hydrogen`, and `gemini-3.6-flash` / `gemini-3.8-flash` land on it too), the `-thinking` variants (no High tier on free accounts),
 image / video input, image generation, music and canvas.
-A paid account additionally unlocks 4 Neon (`gemini-4-neon` / `gemini-3.1-pro`), 4 Carbon (`gemini-4-carbon` / `gemini-4-argon`), Hydrogen's High thinking tier,
+A paid account additionally unlocks 4 Neon (`gemini-4-neon` / `gemini-3.1-pro`), 4 Carbon (`gemini-4-carbon` / `gemini-4-argon`), Helium's High thinking tier,
 and video generation (`gemini-video` / `/v1/videos`).
 
 ### Why does every message create a new conversation on gemini.google.com?
@@ -832,11 +838,11 @@ Function calling is prompt-level, so the model does not always answer in the exp
 ### Is gemini-3.8-flash available?
 
 The names remain (`gemini-3.8-flash` and `gemini-3.8-flash-thinking`, with `gemini-3.7-flash` as an alias), but upstream upgraded that model in place to
-4 Hydrogen, and it now reports `4 Hydrogen`. New configs should use `gemini-4-hydrogen`.
+Helium (formerly 4 Hydrogen), and it now reports `Helium`. New configs should use `gemini-helium`; the old ID remains supported.
 
-### Can I use Gemini 4 Hydrogen through this? How?
+### Can I use Gemini Helium through this? How?
 
-Use `gemini-4-hydrogen`, or `gemini-4-hydrogen-thinking` for extended thinking. Any Google account's cookie works, free accounts included (on a free account the thinking variant has no High tier). Neither model is exposed without a cookie.
+Use `gemini-helium`, `gemini-helium-thinking` for High, or `gemini-helium-thinking-medium` / `reasoning_effort: "medium"` for Medium. The old `gemini-4-hydrogen` IDs remain supported as aliases. Any Google account's cookie works, free accounts included (on a free account the thinking variant has no High tier). These models are not exposed without a cookie.
 With `strict_model` enabled, replies from any other model are treated as downgrades and retried on another account; the request returns `429` when no account satisfies it. The web app's High tier is not the official API's `xhigh` tier, which this project does not expose.
 
 ### Can I use Gemini 4 Carbon (formerly 4 Argon) through this? How?

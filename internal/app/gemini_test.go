@@ -325,7 +325,8 @@ func TestProHiddenWithoutCookie(t *testing.T) {
 		t.Errorf("配了 cookie 时不该报错: %v", err)
 	}
 	for _, n := range []string{"gemini-3.6-flash-thinking", "gemini-3.5-flash-lite-thinking",
-		"gemini-4-hydrogen-thinking"} {
+		"gemini-4-hydrogen-thinking", "gemini-helium", "gemini-helium-thinking",
+		"gemini-helium-thinking-medium"} {
 		if _, ok := availableModels()[n]; !ok {
 			t.Errorf("配了 cookie 时应暴露 %s", n)
 		}
