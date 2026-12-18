@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: zexadev.gemini-web2api-go
+PackageVersion: 4.37.0
+InstallerType: portable
+Commands:
+  - gemini-web2api-go
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/zexadev/gemini-web2api-go/releases/download/v4.37.0/gemini-web2api-go_v4.37.0_windows_amd64.exe
+    InstallerSha256: 427f076aaf0c6e87b291b5c06065299d3355b40abac68fa66be73502fc947cdb
+  - Architecture: arm64
+    InstallerUrl: https://github.com/zexadev/gemini-web2api-go/releases/download/v4.37.0/gemini-web2api-go_v4.37.0_windows_arm64.exe
+    InstallerSha256: a88d238437b3ee94f0f6bcf3dfc20e70115c14c6dc10dd920afc804aeec4533a
+ManifestType: installer
+ManifestLocation: null
