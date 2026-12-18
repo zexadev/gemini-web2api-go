@@ -8,28 +8,32 @@ import (
 	"testing"
 )
 
-func TestHydrogenRouting(t *testing.T) {
+func TestHeliumRouting(t *testing.T) {
 	withPoolCookie(t)
 	for _, tc := range []struct {
 		name       string
 		think      int
 		wantHeader string
+		upstream   string
 	}{
-		{"gemini-4-hydrogen", 1, "CAEqEDU2ZmRkMTk5MzEyODE1ZTJ4AYABAQ=="},
-		{"gemini-4-hydrogen-thinking", 2, "CAEqEDU2ZmRkMTk5MzEyODE1ZTJ4AYABAg=="},
+		{"gemini-4-hydrogen", 1, "CAEqEDU2ZmRkMTk5MzEyODE1ZTJ4AYABAQ==", "Helium"},
+		{"gemini-helium", 1, "CAEqEDU2ZmRkMTk5MzEyODE1ZTJ4AYABAQ==", "Helium"},
+		{"gemini-helium-thinking", 2, "CAEqEDU2ZmRkMTk5MzEyODE1ZTJ4AYABAg==", "Helium"},
+		{"gemini-helium-thinking-medium", 4, "CAEqEDU2ZmRkMTk5MzEyODE1ZTJ4AYABBA==", "Helium"},
+		{"gemini-4-hydrogen-thinking", 2, "CAEqEDU2ZmRkMTk5MzEyODE1ZTJ4AYABAg==", "Helium"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name, mc, err := resolveModel(tc.name)
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Paid-account Hydrogen keeps the 3.8 Flash route (upstream #74).
+			// Helium replaced Hydrogen in the same 3.8 Flash route (upstream #74).
 			if name != tc.name || mc.HexID != "56fdd199312815e2" || mc.Mode != 1 ||
-				mc.thinkWire() != tc.think || mc.Upstream != "4 Hydrogen" {
-				t.Fatalf("unexpected Hydrogen route: name=%s config=%+v", name, mc)
+				mc.thinkWire() != tc.think || mc.Upstream != tc.upstream {
+				t.Fatalf("unexpected Helium route: name=%s config=%+v", name, mc)
 			}
 			if !modelNeedsLogin(mc) {
-				t.Fatal("Hydrogen must use a signed-in account")
+				t.Fatal("Helium must use a signed-in account")
 			}
 			var header []interface{}
 			if err := json.Unmarshal([]byte(buildModelHeader(mc.HexID, mc.Mode, mc.thinkWire(), "test-uuid")), &header); err != nil {
@@ -46,7 +50,7 @@ func TestHydrogenRouting(t *testing.T) {
 	}
 }
 
-func TestHydrogenCookieGateAndModelLists(t *testing.T) {
+func TestHeliumCookieGateAndModelLists(t *testing.T) {
 	for _, signedIn := range []bool{false, true} {
 		label := "anonymous"
 		if signedIn {
@@ -56,7 +60,10 @@ func TestHydrogenCookieGateAndModelLists(t *testing.T) {
 			if signedIn {
 				withPoolCookie(t)
 			}
-			for _, name := range []string{"gemini-4-hydrogen", "gemini-4-hydrogen-thinking"} {
+			for _, name := range []string{
+				"gemini-helium", "gemini-helium-thinking", "gemini-helium-thinking-medium",
+				"gemini-4-hydrogen", "gemini-4-hydrogen-thinking", "gemini-4-hydrogen-thinking-medium",
+			} {
 				_, _, err := resolveModel(name)
 				if signedIn && err != nil {
 					t.Fatalf("%s: %v", name, err)

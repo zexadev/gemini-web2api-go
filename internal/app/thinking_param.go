@@ -5,23 +5,26 @@ import "strings"
 // 客户端的思考强度参数（#131）：reasoning_effort（Chat Completions）、reasoning.effort（Responses）、
 // generationConfig.thinkingConfig.thinkingLevel / thinkingBudget（Gemini 原生）。
 //
-// 只在同一模型的普通版和 -thinking 版之间切。中档（线值 4）只在 Argon 上有抓包，Hydrogen 上没验过，
-// 付费号上不带 inner[49]=40 会不会挂也没测，所以 medium 不映射。
+// 只在同一模型的普通版和 -thinking 版之间切。中档（线值 4）由本地扩展模型映射到
+// -thinking-medium；Helium/Neon 的实际支持情况由上游账号实测并记录在本地补丁说明中。
 
 type thinkingChoice int
 
 const (
 	thinkingAsModel thinkingChoice = iota // 不改，按模型名
 	thinkingOff
+	thinkingMid // maps to ThinkWire=thinkingMedium (4)
 	thinkingHigh
 )
 
-// effortThinking：medium 是 OpenAI 的默认值，有的客户端什么都没选也会发，按「不改」处理。
-// 认不出的值同样不改。
+// effortThinking：低档用普通版，中档用 -thinking-medium（线值 4），高档用 -thinking（线值 2）。
+// 认不出的值不改。
 func effortThinking(effort string) thinkingChoice {
 	switch strings.ToLower(strings.TrimSpace(effort)) {
 	case "none", "minimal", "low":
 		return thinkingOff
+	case "medium":
+		return thinkingMid
 	case "high", "xhigh":
 		return thinkingHigh
 	}
@@ -58,7 +61,10 @@ func withThinking(name string, mc ModelConfig, choice thinkingChoice) ModelConfi
 		}
 	}
 	target := base
-	if choice == thinkingHigh {
+	switch choice {
+	case thinkingMid:
+		target = base + "-thinking-medium"
+	case thinkingHigh:
 		target = base + "-thinking"
 	}
 	if target == name {

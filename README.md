@@ -91,7 +91,7 @@
 
 **模型**
 - 匿名可用 `gemini-3.6-flash`、`gemini-3.5-flash-lite`，含联网搜索（匿名下 `gemini-3.6-flash` 走网页的 Auto，由 Gemini 按问题分到 4 Hydrogen 或 3.5 Flash-Lite，见[模型](#模型)）
-- `gemini-4-hydrogen` 挂任意 Google 账号 cookie 可用（免费号也行）
+- `gemini-helium`（旧 ID `gemini-4-hydrogen`）挂任意 Google 账号 cookie 可用（免费号也行）
 - `gemini-4-neon`（接替 3.1 Pro）、`gemini-4-carbon`（原 4 Argon）要付费 / Ultra 账号的 cookie
 - 各模型都有 `-thinking` 版（扩展思考），挂 cookie 后可用
 - 老名字 `gemini-3.1-pro`、`gemini-4-argon` 照样能用，分别落到 4 Neon 和 4 Carbon
@@ -353,35 +353,39 @@ Claude Code / Cursor 这类 MCP 客户端直接调用。
 
 ## 模型
 
-模型跟着 Gemini 网页端的模型选择器走（清单来自 `batchexecute?rpcids=otAQ7b`）。2026-11 上游换了一轮：
-付费号的选择器里现在是 **Auto（3.5 Flash-Lite）/ 4 Hydrogen / 4 Neon / 4 Carbon**。4 Neon 接替了 3.1 Pro 的位置，
-4 Carbon 是 4 Argon 改名而来，3.6 Flash 没了。2026-11-30 网页又改版，免费号和匿名的选择器只剩一个「Auto」。
-实测各身份实际拿到的模型（2026-11-19 / 11-30）：
+模型跟着 Gemini 网页端的模型选择器走（清单来自 `batchexecute?rpcids=otAQ7b`）。2026-11 上游换了一轮，2026-12 又将 **4 Hydrogen** 改名为 **Gemini Helium**：
+付费号的选择器里现在是 **Auto（3.5 Flash-Lite）/ Helium / 4 Neon / 4 Carbon**。`gemini-helium` 是新规范 ID，旧 ID `gemini-4-hydrogen` 仍作为兼容别名。
+4 Neon 接替了 3.1 Pro 的位置，4 Carbon 是 4 Argon 改名而来，3.6 Flash 没了。2026-11-30 网页又改版，免费号和匿名的选择器只剩一个「Auto」。
+实测各身份实际拿到的模型（2026-11-19 / 11-30；Helium 于 2026-12-18 验证）：
 
-| 身份 | Flash 路由（`gemini-3.6-flash` / `gemini-4-hydrogen`） | `gemini-4-neon` | `gemini-4-carbon` |
+| 身份 | Flash 路由（`gemini-3.6-flash` / `gemini-helium`） | `gemini-4-neon` | `gemini-4-carbon` |
 |---|---|---|---|
-| 匿名 | `gemini-3.6-flash` 走 Auto：按问题分到 4 Hydrogen 或 3.5 Flash-Lite；`gemini-4-hydrogen` 不暴露 | 不暴露 | 不暴露 |
-| 免费号 cookie | **4 Hydrogen**（思考版没有 High 档） | 未验证（11-17 免费号请求会卡到超时） | 降级成 4 Hydrogen |
-| 付费 / Ultra 号 cookie | **4 Hydrogen**（思考版是 High 档） | **4 Neon** | **4 Carbon** |
+| 匿名 | `gemini-3.6-flash` 走 Auto：按问题分到 Helium 或 3.5 Flash-Lite；`gemini-helium` 不暴露 | 不暴露 | 不暴露 |
+| 免费号 cookie | **Helium**（思考版没有 High 档） | 未验证（11-17 免费号请求会卡到超时） | 降级成 Helium |
+| 付费 / Ultra 号 cookie | **Helium**（思考版是 High 档） | **4 Neon** | **4 Carbon** |
 
 匿名和登录态下同一个请求参数拿到的模型不同，本项目按有没有带 cookie 自动换参数。`gemini-3.5-flash-lite` 匿名时
-固定是 3.5 Flash-Lite；挂免费号 cookie 时实际回的是 4 Hydrogen，想要 Flash-Lite 又池里有号，可以开「匿名优先」（`anon_first`）。
+固定是 3.5 Flash-Lite；挂免费号 cookie 时实际回的是 Helium，想要 Flash-Lite 又池里有号，可以开「匿名优先」（`anon_first`）。
 
 | 模型 | 描述 |
 |---|---|
-| `gemini-3.6-flash` | 默认。匿名时走网页的 Auto（按问题分到 4 Hydrogen 或 3.5 Flash-Lite），挂 cookie 后实际是 4 Hydrogen |
-| `gemini-3.5-flash-lite` | 极速、轻量。挂免费号 cookie 时实际是 4 Hydrogen |
-| `gemini-4-hydrogen` | 4 Hydrogen，**要配 cookie**（免费号也行） |
-| `gemini-3.8-flash` | 旧名称，跟 `gemini-4-hydrogen` 同一条路由。`gemini-3.7-flash` 仍为别名 |
-| `gemini-4-carbon` | 4 Carbon（最复杂的任务，上游从 4 Argon 改名而来），**要付费/Ultra Gemini 账号的 cookie**（免费号会被换成 4 Hydrogen）|
+| `gemini-3.6-flash` | 默认。匿名时走网页的 Auto（按问题分到 Helium 或 3.5 Flash-Lite），挂 cookie 后实际是 Helium |
+| `gemini-3.5-flash-lite` | 极速、轻量。挂免费号 cookie 时实际是 Helium |
+| `gemini-helium` | Gemini Helium（替代 4 Hydrogen），**要配 cookie**（免费号也行） |
+| `gemini-4-hydrogen` | 旧 ID，作为 `gemini-helium` 的兼容别名，**要配 cookie** |
+| `gemini-3.8-flash` | 旧名称，跟 `gemini-helium` 同一条路由。`gemini-3.7-flash` 仍为别名 |
+| `gemini-4-carbon` | 4 Carbon（最复杂的任务，上游从 4 Argon 改名而来），**要付费/Ultra Gemini 账号的 cookie**（免费号会被换成 Helium）|
 | `gemini-4-argon` | 旧名称，跟 `gemini-4-carbon` 同一条路由 |
 | `gemini-4-neon` | 4 Neon（深度分析，接替原 3.1 Pro 的位置），**要付费/Ultra Gemini 账号的 cookie** |
 | `gemini-3.1-pro` | 旧名称，跟 `gemini-4-neon` 同一条路由 |
 | `gemini-3.6-flash-thinking` | Flash 路由开扩展思考，**要配 cookie** |
 | `gemini-3.5-flash-lite-thinking` | 3.5 Flash-Lite 开扩展思考，**要配 cookie** |
-| `gemini-4-hydrogen-thinking` | 4 Hydrogen 扩展思考，付费号是 High 档、带 `reasoning_content`；免费号只有普通档。**要配 cookie** |
-| `gemini-3.8-flash-thinking` | 旧名称，同 `gemini-4-hydrogen-thinking`（`gemini-3.7-flash-thinking` 为别名）|
+| `gemini-helium-thinking` | Helium High 扩展思考，付费号带 `reasoning_content`；免费号只有普通档。**要配 cookie** |
+| `gemini-helium-thinking-medium` | Helium Medium 思考档；服务端思考，不返回 `reasoning_content`。**要配 cookie** |
+| `gemini-4-hydrogen-thinking` / `gemini-4-hydrogen-thinking-medium` | Hydrogen 旧 ID 的 High / Medium 兼容别名 |
+| `gemini-3.8-flash-thinking` | 旧名称，同 `gemini-helium-thinking`（`gemini-3.7-flash-thinking` 为别名）|
 | `gemini-4-neon-thinking` | 4 Neon 开扩展思考。**目前拿到的是普通档**，原因同 Carbon（见下）。**要付费/Ultra 号 cookie**。`gemini-3.1-pro-thinking` 为旧名称 |
+| `gemini-4-neon-thinking-medium` | 4 Neon Medium 思考档；服务端思考，不返回 `reasoning_content`。**要配付费/Ultra 号 cookie** |
 | `gemini-4-argon-thinking` | Carbon 开扩展思考。**目前拿到的是普通档**：让 Carbon 不卡住的那个请求参数会关掉思考档，两者暂时不能兼得。**要付费/Ultra 号 cookie** |
 | `gemini-4-argon-thinking-medium` | Carbon 的中等思考档（上游 Medium，不带 `reasoning_content`），**要付费/Ultra 号 cookie**（请求里同样带着上一条说的参数，中档还生不生效没验证）|
 | `gemini-image` | 生图（Nano Banana），产物 base64，**要配 cookie** |
@@ -390,8 +394,9 @@ Claude Code / Cursor 这类 MCP 客户端直接调用。
 | `gemini-canvas` | 画布，生成交互 HTML 文档（内联返回 ```html 块），**要配 cookie** |
 | `gemini-video` | 生视频（异步，几十秒~几分钟），产物 base64 MP4，**要 Pro/付费号**；免费号被上游内容政策拒 |
 
-启用 `strict_model` 后，上游改名前后的两个名字互认：`gemini-3.6-flash` / `gemini-3.8-flash` 接受 `4 Hydrogen`，
-`gemini-4-argon` 接受 `4 Carbon`，`gemini-4-carbon` 也接受 `4 Argon`，`gemini-3.1-pro` 和 `gemini-4-neon` 互认 `3.1 Pro` / `4 Neon`；显式请求 `gemini-4-hydrogen` 只接受 `4 Hydrogen`。
+启用 `strict_model` 后，上游改名前后的两个名字互认：Helium 接受 `Helium` / `Helium High` / `Helium Medium`；
+旧 ID `gemini-4-hydrogen` 兼容 `4 Hydrogen` 和当前的 Helium 名称。`gemini-4-argon` 接受 `4 Carbon`，
+`gemini-4-carbon` 也接受 `4 Argon`，`gemini-3.1-pro` 和 `gemini-4-neon` 互认 `3.1 Pro` / `4 Neon`。
 匿名请求 `gemini-3.6-flash` 被 Auto 分到 3.5 Flash-Lite 时，开着 `strict_model` 会被判成降级；挂免费号 cookie 请求
 `gemini-3.5-flash-lite` 回的是 4 Hydrogen，同样会被判成降级。
 Hydrogen 仅提供网页端普通档和扩展/High 档，不提供官方 API 的 `xhigh`。
@@ -411,11 +416,12 @@ Hydrogen 仅提供网页端普通档和扩展/High 档，不提供官方 API 的
 | 参数值 | 效果 |
 |---|---|
 | `none` / `minimal` / `low`，`thinkingBudget: 0` | 用普通版（请求的是 `-thinking` 名也切回普通版） |
+| `medium` | 对 Helium / Hydrogen / Neon 使用 `*-thinking-medium` 上游 Medium 档 |
 | `high` / `xhigh`，`thinkingBudget` 为正数 | 用 `-thinking` 版 |
-| `medium`、没传、`thinkingBudget: -1` | 不改，按模型名 |
+| 没传、`thinkingBudget: -1` | 不改，按模型名 |
 
-`medium` 不映射到上游的中档：它是 OpenAI 的默认值，有的客户端什么都没选也会发；中档在 Hydrogen 上也还没验证。
-没有 `-thinking` 版的模型（如 `gemini-4-carbon`、媒体模型）和匿名请求会忽略这些参数。返回的 `model` 仍是请求里写的名字。
+`medium` 对 Helium / Hydrogen / Neon 会映射到真实的上游 Medium 档；该档由服务端思考，不产出 `reasoning_content`。
+没有对应 Medium 变体的模型（如 `gemini-4-carbon`、媒体模型）和匿名请求不会启用这个档位。返回的 `model` 仍是请求里写的名字。
 Neon / Carbon 传 `high` 目前跟用 `-thinking` 名一样，拿到的是普通档（原因见下文「能用 Gemini 4 Carbon（原 4 Argon）吗？」）。
 Codex CLI 对这类模型名默认不带 effort，只有在配置里设了 `model_reasoning_effort` 才会带上。
 
@@ -430,7 +436,7 @@ Codex CLI 对这类模型名默认不带 effort，只有在配置里设了 `mode
 
 ### 思考链（reasoning_content）
 
-开扩展思考的模型（如付费号上的 `gemini-4-hydrogen-thinking`）回答前会先输出一段自己的推理过程，本项目把它按事实标准的
+开扩展思考的模型（如付费号上的 `gemini-helium-thinking`）回答前会先输出一段自己的推理过程，本项目把它按事实标准的
 `reasoning_content` 字段暴露出来，newapi、Cherry Studio、ChatBox 等客户端会渲染成
 可折叠的「思考过程」。普通档不产出思考链，太简单的问题即使开了思考也可能没有，此时不会出现这个字段。
 
@@ -904,9 +910,9 @@ Docker 用默认 bridge 网络时上游可能返回空内容（Google 拒绝某�
 
 ### 免费账号和 Pro / 付费账号差在哪？
 
-匿名（不挂 cookie）：`gemini-3.6-flash`、`gemini-3.5-flash-lite`，含联网搜索。前者走网页的 Auto，按问题分到 4 Hydrogen 或 3.5 Flash-Lite；后者固定 3.5 Flash-Lite。
-挂免费账号 cookie：额外解锁 4 Hydrogen（`gemini-4-hydrogen`，`gemini-3.6-flash` / `gemini-3.8-flash` 也会落到它）、思考版（`-thinking`，免费号没有 High 档）、读图 / 读视频、生图、音乐、画布。
-付费账号额外解锁：4 Neon（`gemini-4-neon` / `gemini-3.1-pro`）、4 Carbon（`gemini-4-carbon` / `gemini-4-argon`）、Hydrogen 的 High 思考档和生视频（`gemini-video` / `/v1/videos`）。
+匿名（不挂 cookie）：`gemini-3.6-flash`、`gemini-3.5-flash-lite`，含联网搜索。前者走网页的 Auto，按问题分到 Helium 或 3.5 Flash-Lite；后者固定 3.5 Flash-Lite。
+挂免费账号 cookie：额外解锁 Helium（`gemini-helium`；旧 ID `gemini-4-hydrogen`，`gemini-3.6-flash` / `gemini-3.8-flash` 也会落到它）、思考版（`-thinking`，免费号没有 High 档）、读图 / 读视频、生图、音乐、画布。
+付费账号额外解锁：4 Neon（`gemini-4-neon` / `gemini-3.1-pro`）、4 Carbon（`gemini-4-carbon` / `gemini-4-argon`）、Helium 的 High 思考档和生视频（`gemini-video` / `/v1/videos`）。
 
 ### 为什么每发一条消息，gemini.google.com 里就多出一个会话？
 
@@ -927,12 +933,13 @@ Function calling 是 prompt 级实现，模型不一定每次都按格式返回�
 ### 有 gemini-3.8-flash 吗？
 
 名字还在（`gemini-3.8-flash` 与 `gemini-3.8-flash-thinking`，`gemini-3.7-flash` 作为别名保留），但上游已把这个模型原地升级成
-4 Hydrogen，现在回报的都是 `4 Hydrogen`。新配置直接用 `gemini-4-hydrogen`。
+Helium（原 4 Hydrogen），现在回报 `Helium`。新配置使用 `gemini-helium`；旧 ID 仍可用。
 
-### 能用 Gemini 4 Hydrogen 吗？怎么用？
+### 能用 Gemini Helium 吗？怎么用？
 
-模型名是 `gemini-4-hydrogen`，扩展思考用 `gemini-4-hydrogen-thinking`。在管理面板导入任意 Google 账号的 cookie 就行，免费号也能用
-（免费号的思考版没有 High 档）；没配 cookie 时不暴露这两个模型。
+模型名是 `gemini-helium`，扩展思考用 `gemini-helium-thinking`；Medium 档可用 `gemini-helium-thinking-medium` 或 `reasoning_effort: "medium"`。
+旧 ID `gemini-4-hydrogen` 及其 thinking 变体仍作为兼容别名。在管理面板导入任意 Google 账号的 cookie 就行，免费号也能用
+（免费号的思考版没有 High 档）；没配 cookie 时不暴露这些模型。
 开启 `strict_model` 后，其他模型的回答会按降级处理、换号重试，全池都不满足时返回 `429`。网页端的 High 档不等同于官方 API 的 `xhigh`，本项目不提供后者。
 
 ### 能用 Gemini 4 Carbon（原 4 Argon）吗？怎么用？
