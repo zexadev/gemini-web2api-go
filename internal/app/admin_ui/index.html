@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>gemini-web2api 管理面板</title>
+<title>gemini-web2api Admin Panel</title>
 <!-- Chart.js 随二进制一起 embed，不走 CDN：内网/离线部署也要能开面板 -->
 <script src="chart.umd.min.js"></script>
 <style>
@@ -125,6 +125,14 @@
   }
   .page-title { font-size: 20px; font-weight: 400; letter-spacing: -.01em; color: var(--text); }
   .topbar-right { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+  .lang-select {
+    appearance: none; -webkit-appearance: none; cursor: pointer;
+    background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%235F6368' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat right 9px center;
+    border: 1px solid var(--outline); border-radius: var(--r-pill);
+    padding: 5px 26px 5px 10px; font: inherit; font-size: 12px; color: var(--text-2);
+  }
+  .lang-select:hover { background-color: var(--surface-hi); }
+  .lang-select:focus-visible { outline: 2px solid var(--g-blue); outline-offset: 2px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok);
          box-shadow: 0 0 0 3px rgba(20,108,46,.14); }
   .dot.bad { background: var(--fail); box-shadow: 0 0 0 3px rgba(179,38,30,.14); }
@@ -2161,7 +2169,11 @@ function renderShell() {
              title="GitHub 仓库" aria-label="GitHub">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">${ICONS.github}</svg>
           </a>
-          <button class="btn" id="langBtn" onclick="toggleLang()" style="padding:5px 10px;font-size:12px" title="切换语言 / Switch language">EN</button>
+          <select class="lang-select" data-lang-select onchange="setLang(this.value)" title="Language" aria-label="Language">
+            <option value="auto"></option>
+            <option value="en">English</option>
+            <option value="zh">简体中文</option>
+          </select>
           <span class="dot" id="healthDot"></span>
           <span class="muted" id="healthText">运行中</span>
         </div>
@@ -2169,6 +2181,7 @@ function renderShell() {
       <main id="main"></main>
     </div>
   `;
+  updateLangUI();
   switchPage('dashboard');
   loadSideStat();
   checkUpdate(false);
@@ -2204,10 +2217,16 @@ function renderLogin() {
         border-radius:4px;display:inline-block;
         clip-path:polygon(50% 0,61% 39%,100% 50%,61% 61%,50% 100%,39% 61%,0 50%,39% 39%)"></span>
         gemini-web2api</h1>
+      <select class="lang-select" data-lang-select onchange="setLang(this.value)" title="Language" aria-label="Language" style="width:100%">
+        <option value="auto"></option>
+        <option value="en">English</option>
+        <option value="zh">简体中文</option>
+      </select>
       <input id="tokenInput" type="password" placeholder="管理员 Token" />
       <button class="btn" onclick="doLogin()">登录</button>
       <div id="loginErr" class="err"></div>
     </div>`;
+  updateLangUI();
   document.getElementById('tokenInput').focus();
   document.getElementById('tokenInput').addEventListener('keydown', e => {
     if (e.key === 'Enter') doLogin();
@@ -2839,6 +2858,22 @@ const I18N_EN = {
   '提交问题': 'Issues',
   '许可证': 'License',
   '作者': 'Author',
+  '超时后重试': 'Retry after timeout',
+  '开：上游等满「上游超时」还没回完时，按重试次数再发（默认）。关：超时直接报错——等满一次都没回完，重发多半还是超时，一个请求最坏要等「超时 × 重试次数」，超长输入或慢模型（如 Argon）下能拖十几分钟。其他失败（空响应、出错话术等）照常重试':
+    'On: when the upstream has not finished within the "Upstream timeout", resend up to the retry count (default). Off: fail immediately on timeout — if one full wait did not return, resending will likely time out again; worst case a request waits "timeout × retry attempts", which can take ten-plus minutes for very long inputs or slow models (such as Argon). Other failures (empty responses, error replies, etc.) still retry as usual.',
+  '流式保活（秒）': 'Stream keepalive (s)',
+  '流式请求连续这么多秒没往客户端写东西，就发一次保活，防止前面的 nginx / Cloudflare / newapi 等中间层因连接空闲回 504。建议 15。代价：保活要先开流（HTTP 200），之后再失败只能在流里报错、拿不到 502/429 状态码，依赖状态码换渠道的客户端会受影响；秒级就失败的请求不受影响。非流式请求无效。0=关（默认）':
+    'If a streaming request writes nothing to the client for this many seconds, send a keepalive to stop nginx / Cloudflare / newapi and other middle layers from returning 504 on idle connections. 15 is recommended. Trade-off: keepalive must open the stream (HTTP 200) first, so later failures can only be reported inside the stream without a 502/429 status code; clients that switch channels based on status codes may be affected. Requests failing within seconds are unaffected. Has no effect on non-streaming requests. 0 = off (default).',
+  '空闲超时（秒）': 'Idle timeout (s)',
+  '上游开流后连续这么多秒一个 chunk 都不来，就掐断当瞬时错误重试。「上游超时」是整条请求的总时限，管不到"首字节秒级就到、之后两三分钟一个字不来"这种挂法——这个专补那个缺口，让卡住的请求几十秒就换一次而不是干等到总超时。掐断会无条件重试（不受「超时后重试」开关影响）。建议 60。设得太小会误伤慢模型（如 Argon 首字节本身就慢）。0=关（默认）':
+    'If no chunk arrives for this many seconds after the upstream stream opens, cut it off and retry as a transient error. "Upstream timeout" is the total limit for the whole request and cannot catch a stream that sends its first byte within a second and then goes silent for two or three minutes — this fills that gap, letting a stuck request rotate in tens of seconds instead of waiting for the total timeout. A cutoff always retries (unaffected by the "Retry after timeout" switch). 60 is recommended. Too small a value may penalize slow models (such as Argon, whose first byte is inherently slow). 0 = off (default).',
+  '全部 cookie': 'All cookies',
+  '没认出发往 gemini.google.com 的 cookie': 'No cookies for gemini.google.com found',
+  '请求成功': 'Request succeeded',
+  '加载日志失败：': 'Failed to load logs: ',
+  '复制失败:': 'Copy failed: ',
+  '编辑 Cookie #': 'Edit Cookie #',
+  '（已禁用）': ' (disabled)',
 };
 const I18N_HTML_EN = {
   '实测单个出口打 <b>80-180 次</b>后会被 Google 重定向到 <code>sorry/index</code>， 轨道取的是这个区间的<b>下沿</b>。区间这么宽是因为它主要由连接策略和出口质量 决定：同样并发 10，复用连接池能打到 172/177，每次新建连接只有 106/109； 静态 IP 上到过 188。<br><br> <b>它不是一条硬线。</b>节奏才是关键 —— 10 次/分钟平缓地打，连打 800 次、 跨 110 分钟一次没被拦。所以这条轨道是保守参考，不是"到了就会挂"。<br><br> 被拦之后是硬拦（封后 20 分钟内 60 次探测 0 成功），106-121 分钟自动恢复。 红竖线是本地 RPH 限额的位置，超了直接返回 429 而不去消耗 Google 配额。 要放大产能就在「代理池」加代理，每个代理是独立 slot。':
@@ -2950,29 +2985,92 @@ const I18N_PATTERNS = [
   [/^「(.+)」不能为空$/, (m, f) => `"${I18N_EN[f] || f}" cannot be empty`],
   [/^「(.+)」至少\s*(\d+)\s*字符$/, (m, f, n) => `"${I18N_EN[f] || f}" must be at least ${n} characters`],
   [/^另有\s*(\d+)\s*项未在上面列出（(.*?)），会一并保留。$/, '$1 additional items not listed above ($2) will be kept.'],
+  [/^显示\s*(\d+)\s*条记录\s*[（(]总计\s*(\d+)\s*条[）)]$/, 'Showing $1 records (total $2)'],
+  [/^识别为(.+)，共\s*(\d+)\s*项[：:]$/, (m, kind, n) => `Recognized ${kind}, ${n} item${n === '1' ? '' : 's'}:`],
+  [/^有效\s*(\d+)\s*\/\s*失效\s*(\d+)\s*\/\s*检测不了\s*(\d+)。$/, 'Valid $1 / dead $2 / inconclusive $3.'],
+  [/^失效的号可以用「删除已失效」一起删掉。$/, 'Use "Delete dead" to remove the dead accounts.'],
 ];
 
-let LANG = (() => { try { return localStorage.getItem('lang') === 'en' ? 'en' : 'zh'; } catch (e) { return 'zh'; } })();
+// 语言注册表：源文档为简体中文，其它语言通过词典 + 正则模式翻译。
+// 新增语言：准备 strings / html / patterns / toast 表，在 LOCALE_REGISTRY 加一项即可；
+// 系统语言匹配由 match 正则负责，无需改动渲染或检测逻辑。
+const LOCALE_REGISTRY = {
+  en: {
+    match: /^en(?:[-_]|$)/i,
+    htmlLang: 'en',
+    title: 'gemini-web2api Admin Panel',
+    autoLabel: 'System default',
+    source: false,
+    strings: I18N_EN,
+    html: I18N_HTML_EN,
+    patterns: I18N_PATTERNS,
+    toast: [
+      [/保活成功，刷新了\s*/, 'Keepalive succeeded, refreshed '],
+      [/，但缺 SAPISID（算不出授权头，部分接口会被当匿名）/, ', but missing SAPISID (cannot sign auth header, some APIs treated as anonymous)'],
+      [/，出口\s*([^，,]+)/, (m, p) => `, egress ${I18N_EN[p.trim()] || p.trim()}`],
+      [/，服务端建议\s*(\d+)s\s*后再来/, ', upstream suggests retry in $1s'],
+      [/，(\d+)ms/, ', $1ms'],
+    ],
+  },
+  zh: {
+    match: /^zh(?:[-_]|$)/i,
+    htmlLang: 'zh-CN',
+    title: 'gemini-web2api 管理面板',
+    autoLabel: '跟随系统',
+    source: true,
+  },
+};
+const DEFAULT_LOCALE = 'en';
+const LANG_PREF_KEY = 'lang';
+function normalizeLangTag(tag) {
+  const t = String(tag || '').trim().toLowerCase();
+  for (const [code, loc] of Object.entries(LOCALE_REGISTRY)) {
+    if (loc.match.test(t)) return code;
+  }
+  return null;
+}
+function detectSystemLang() {
+  const tags = [];
+  if (typeof navigator !== 'undefined') {
+    if (Array.isArray(navigator.languages)) tags.push(...navigator.languages);
+    if (navigator.language) tags.push(navigator.language);
+  }
+  for (const tag of tags) {
+    const lang = normalizeLangTag(tag);
+    if (lang) return lang;
+  }
+  return DEFAULT_LOCALE;
+}
+function readLangPref() {
+  try {
+    const saved = localStorage.getItem(LANG_PREF_KEY);
+    if (saved === 'auto' || (saved && LOCALE_REGISTRY[saved])) return saved;
+  } catch (e) {}
+  return 'auto';
+}
+let LANG_PREF = readLangPref();
+let LANG = LANG_PREF === 'auto' ? detectSystemLang() : (LOCALE_REGISTRY[LANG_PREF] ? LANG_PREF : DEFAULT_LOCALE);
+const activeLocale = () => LOCALE_REGISTRY[LANG] || LOCALE_REGISTRY[DEFAULT_LOCALE];
+const isTranslated = () => !activeLocale().source;
 const ZH_ORIG = new WeakMap();
 const I18N_ATTRS = ['title', 'placeholder', 'aria-label'];
 
 function t(s) {
-  if (LANG !== 'en' || !s) return s;
+  const loc = activeLocale();
+  if (loc.source || !s) return s;
+  const dict = loc.strings || {};
+  const patterns = loc.patterns || [];
   const k = s.trim().replace(/\s+/g, ' ');
-  if (I18N_EN[k]) return I18N_EN[k];
+  if (dict[k]) return dict[k];
 
   // Toast / status prefix pattern (e.g. "✓ #1 登录态有效，出口 启动参数，2109ms")
   const toastMatch = k.match(/^([✓✗]\s*#\d+\s+)(.*)$/);
   if (toastMatch) {
     let rest = toastMatch[2];
-    rest = rest.replace(/保活成功，刷新了\s*/, 'Keepalive succeeded, refreshed ');
-    rest = rest.replace(/，但缺 SAPISID（算不出授权头，部分接口会被当匿名）/, ', but missing SAPISID (cannot sign auth header, some APIs treated as anonymous)');
-    rest = rest.replace(/，出口\s*([^，,]+)/, (x, p) => `, egress ${I18N_EN[p.trim()] || p.trim()}`);
-    rest = rest.replace(/，服务端建议\s*(\d+)s\s*后再来/, ', upstream suggests retry in $1s');
-    rest = rest.replace(/，(\d+)ms/, ', $1ms');
-    for (const [zh, en] of Object.entries(I18N_EN).sort((a, b) => b[0].length - a[0].length)) {
+    for (const [re, repl] of (loc.toast || [])) rest = rest.replace(re, repl);
+    for (const [zh, tr] of Object.entries(dict).sort((a, b) => b[0].length - a[0].length)) {
       if (rest.startsWith(zh)) {
-        rest = en + rest.slice(zh.length);
+        rest = tr + rest.slice(zh.length);
         break;
       }
     }
@@ -2981,7 +3079,7 @@ function t(s) {
 
   let cur = k;
   let matched = false;
-  for (const [re, repl] of I18N_PATTERNS) {
+  for (const [re, repl] of patterns) {
     if (re.test(cur)) {
       cur = cur.replace(re, repl);
       matched = true;
@@ -2990,15 +3088,19 @@ function t(s) {
   return matched ? cur : s;
 }
 
-function translateTree(root, toEN) {
+function translateTree(root, translate) {
+  const loc = activeLocale();
+  const dict = loc.strings || {};
+  const patterns = loc.patterns || [];
+  const htmlDict = loc.html || {};
   const norm = s => s.trim().replace(/\s+/g, ' ');
 
   // 1. Rich HTML blocks (paragraphs with <b>, <code>, <br>)
-  if (toEN) {
+  if (translate) {
     const htmlScope = root.querySelectorAll ? root.querySelectorAll('.lede, details.note .body, .ck-extra, .hint, .modal-desc, .desc') : [];
     htmlScope.forEach(el => {
       const k = norm(el.innerHTML);
-      const en = I18N_HTML_EN[k];
+      const en = htmlDict[k];
       if (en) {
         if (!el.hasAttribute('data-zh-html')) el.setAttribute('data-zh-html', el.innerHTML);
         el.innerHTML = en;
@@ -3016,16 +3118,16 @@ function translateTree(root, toEN) {
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let n;
   while ((n = w.nextNode())) {
-    if (toEN && n.parentElement && n.parentElement.closest('[data-zh-html]')) continue;
+    if (translate && n.parentElement && n.parentElement.closest('[data-zh-html]')) continue;
     const raw = n.nodeValue;
     const key = norm(raw);
     if (!key) continue;
-    if (toEN) {
-      let en = I18N_EN[key];
+    if (translate) {
+      let en = dict[key];
       if (!en) {
         let cur = key;
         let matched = false;
-        for (const [re, repl] of I18N_PATTERNS) {
+        for (const [re, repl] of patterns) {
           if (re.test(cur)) {
             cur = cur.replace(re, repl);
             matched = true;
@@ -3051,13 +3153,13 @@ function translateTree(root, toEN) {
     I18N_ATTRS.forEach(attr => {
       if (!el.hasAttribute(attr)) return;
       const dz = 'data-zh-' + attr;
-      if (toEN) {
+      if (translate) {
         const val = norm(el.getAttribute(attr));
-        let en = I18N_EN[val];
+        let en = dict[val];
         if (!en) {
           let cur = val;
           let matched = false;
-          for (const [re, repl] of I18N_PATTERNS) {
+          for (const [re, repl] of patterns) {
             if (re.test(cur)) {
               cur = cur.replace(re, repl);
               matched = true;
@@ -3083,12 +3185,12 @@ function i18nApply() {
   const app = document.getElementById('app');
   if (!app) return;
   if (i18nObserver) i18nObserver.disconnect();
-  translateTree(app, LANG === 'en');
-  document.querySelectorAll('.modal-overlay, .toast').forEach(el => translateTree(el, LANG === 'en'));
+  translateTree(app, isTranslated());
+  document.querySelectorAll('.modal-overlay, .toast').forEach(el => translateTree(el, isTranslated()));
   if (i18nObserver) i18nObserver.observe(app, { childList: true, subtree: true, characterData: true });
 }
 function i18nSchedule() {
-  if (i18nPending || LANG !== 'en') return;
+  if (i18nPending || !isTranslated()) return;
   i18nPending = true;
   requestAnimationFrame(() => { i18nPending = false; i18nApply(); });
 }
@@ -3097,24 +3199,46 @@ function i18nInit() {
   if (!app) return;
   i18nObserver = new MutationObserver(() => i18nSchedule());
   i18nObserver.observe(app, { childList: true, subtree: true, characterData: true });
-  updateLangBtn();
-  if (LANG === 'en') i18nApply();
+  updateLangUI();
+  if (isTranslated()) i18nApply();
 }
-function updateLangBtn() {
-  const b = document.getElementById('langBtn');
-  if (b) b.textContent = LANG === 'en' ? '中' : 'EN';
-  document.documentElement.lang = LANG === 'en' ? 'en' : 'zh-CN';
-  document.title = LANG === 'en' ? 'gemini-web2api Admin Panel' : 'gemini-web2api 管理面板';
+function updateLangUI() {
+  const meta = activeLocale();
+  document.documentElement.lang = meta.htmlLang;
+  document.title = meta.title;
+  document.querySelectorAll('[data-lang-select]').forEach(sel => {
+    sel.value = LANG_PREF;
+    const autoOpt = sel.querySelector('option[value="auto"]');
+    if (autoOpt) {
+      const sys = detectSystemLang();
+      const sysLabel = sys === 'zh' ? '简体中文' : 'English';
+      autoOpt.textContent = LANG === 'zh' ? `${meta.autoLabel}（${sysLabel}）` : `${meta.autoLabel} (${sysLabel})`;
+    }
+    sel.title = LANG === 'zh' ? '语言' : 'Language';
+    sel.setAttribute('aria-label', sel.title);
+  });
 }
-function toggleLang() {
-  LANG = LANG === 'en' ? 'zh' : 'en';
-  try { localStorage.setItem('lang', LANG); } catch (e) {}
+function setLang(pref) {
+  if (pref !== 'auto' && !LOCALE_REGISTRY[pref]) return;
+  LANG_PREF = pref;
+  try { localStorage.setItem(LANG_PREF_KEY, pref); } catch (e) {}
+  LANG = LANG_PREF === 'auto' ? detectSystemLang() : LANG_PREF;
   i18nApply();
-  updateLangBtn();
-  if (currentPage === 'dashboard') {
-    const range = document.getElementById('rangeSel')?.value || '24h';
-    loadChart(range);
+  updateLangUI();
+  if (currentPage) {
+    switchPage(currentPage, true);
   }
+}
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('languagechange', () => {
+    if (LANG_PREF !== 'auto') return;
+    const next = detectSystemLang();
+    if (next === LANG) return;
+    LANG = next;
+    i18nApply();
+    updateLangUI();
+    if (currentPage) switchPage(currentPage, true);
+  });
 }
 
 // boot — try fetching stats; if 401, login page
