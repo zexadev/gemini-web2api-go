@@ -75,7 +75,10 @@
 ## 功能
 
 **接口**
-- OpenAI 兼容：`/v1/chat/completions`、`/v1/models`、`/v1/responses`
+- OpenAI 兼容：`/v1/chat/completions`、`/v1/models`、`/v1/responses`、`/v1/audio/transcriptions`、`/v1/audio/translations`
+- Anthropic 兼容：`/v1/messages`、`/v1/messages/count_tokens`（Claude Code / Anthropic SDK；支持文本、图片、文档、tool_use/tool_result、SSE）
+- OpenAI Images API：`/v1/images/generations`、`/v1/images/edits`（底层复用 `gemini-image`）
+- OpenAI Files API：`/v1/files` 上传/查询/下载/删除，`file_id` 可在附件里引用；设置环境变量 `FILES_TTL_HOURS` 可自动清理过期文件（默认不清理）
 - Gemini 原生格式：`/v1beta/models/{model}:generateContent` / `:streamGenerateContent`，Google SDK 和网关的 Google provider 直接能用，含 function calling（见 [Gemini 原生接口](#gemini-原生接口)）
 - `/v1/videos`：OpenAI(Sora) 形状的异步视频生成——`POST` 建任务、`GET /v1/videos/{id}` 轮询、`GET /v1/videos/{id}/content` 下 MP4（要登录态 Pro 号）
   - 图生视频：`input_reference`（首帧），可以是 data/http(s) URL、`{"image_url": …}`，或 multipart 文件（OpenAI SDK 的形状）
@@ -184,6 +187,49 @@ gemini-web2api-go v4.33.0
 
 首次启动会自动生成 API key（banner 里是打码的，完整值在管理面板「设置」页）。
 
+### 注册系统服务（可选）
+
+不想每次手动开终端的话，仓库自带服务安装脚本：
+
+```bash
+# macOS (launchd) / Linux (systemd)，默认用户级服务
+scripts/install-service.sh --binary "$(pwd)/gemini-web2api-go" \
+  --config ~/.config/gemini-web2api/config.json
+scripts/install-service.sh --status
+scripts/install-service.sh --uninstall
+
+# 系统级（需 sudo）：macOS 是 LaunchDaemon（开机即启动），Linux 是 system 单元
+sudo scripts/install-service.sh --system --binary /usr/local/bin/gemini-web2api-go \
+  --config /etc/gemini-web2api/config.json --data-dir /var/lib/gemini-web2api
+
+# 只打印生成的 plist / unit，不安装
+scripts/install-service.sh --dry-run
+
+# Windows（管理员 PowerShell，注册为开机启动的计划任务）
+.\scripts\install-service.ps1 -Binary .\gemini-web2api-go.exe
+```
+
+- 缺少 `config.json` 时会从 `config.example.json` 复制一份到目标路径（权限 600）；记得填 `admin_token`。
+- 日志写进数据目录下的 `gemini-web2api.log`；macOS 用户级 LaunchAgent 在登录后启动，需要开机未登录就运行请用带 `--system` 的 LaunchDaemon。
+- 具体参数见 `scripts/install-service.sh --help`；Windows 脚本支持 `-Status` / `-Uninstall` / `-DryRun`。
+
+二进制本身也带了这些命令（不需要脚本）：
+
+```bash
+gemini-web2api-go service install --config ~/.config/gemini-web2api/config.json
+gemini-web2api-go service status
+gemini-web2api-go service uninstall
+
+gemini-web2api-go update --check          # 检查最新 release
+gemini-web2api-go update --apply --restart --service-label <label>  # 校验 SHA256SUMS.txt、备份旧二进制并重启服务
+
+gemini-web2api-go import-cookies --browser auto       # 从本机 Chrome/Firefox 读取 Gemini 登录 cookie 并同步到面板 Cookie 池
+gemini-web2api-go print-client-config --format all    # 输出 OpenCode / Codex / Claude Code / Cursor / MCP 配置
+gemini-web2api-go healthcheck                          # GET / 并检查 {"status":"ok"}，供监控/Docker HEALTHCHECK 使用
+```
+
+**自动更新**：在 `config.json` 设 `"auto_update": true`（或环境变量 `AUTO_UPDATE=1`）后，进程启动 2 分钟后首次检查、之后每 6 小时检查 GitHub release；发现新版会下载、校验 `SHA256SUMS.txt`、备份旧二进制为 `.bak`、原子替换并退出，由 launchd/systemd（KeepAlive/Restart=always）拉起新进程。必须配合服务管理器使用；不建议手动前台运行时开启（会直接退出）。Windows 不支持替换正在运行的 exe，请手动下载。
+
 ### 调用
 
 ```bash
@@ -219,6 +265,14 @@ curl.exe --% http://127.0.0.1:8083/v1/chat/completions -H "Content-Type: applica
 ```
 
 > 跑通了？顺手点个 ⭐。GitHub 的 topic 页按 star 排，这是别人找到这个项目的主要入口。有问题或想法开 issue；在 fork 里改好的功能，欢迎提 PR 回来。
+
+## 管理安全与备份
+
+- 可选管理员 TOTP 二次认证：配置 `admin_totp_secret`（或环境变量 `ADMIN_TOTP_SECRET`）；`gemini-web2api-go totp` 生成密钥/当前验证码/otpauth URL；登录页有 TOTP 输入框。
+- 会话管理与审计：管理面板新增「会话与审计」页；`GET /admin/api/sessions` 列出有效会话，`DELETE /admin/api/sessions`（可带 `?id=` 哈希 ID）撤销单个或除当前外的会话。
+- 审计日志：`GET /admin/api/audit?limit=100`（登录成功/失败、退出、会话撤销）。
+- `gemini-web2api-go backup [--output DIR] [--keep N]` / `restore --from DIR --yes`：SQLite 在线快照 + 配置备份/恢复；非 SQLite `SQL_DSN` 部署不支持。
+- MCP 新增 `transcribe_audio` 工具（base64 音频 → 文本）。
 
 ## 客户端接入
 
@@ -295,6 +349,20 @@ client = genai.Client(api_key="sk-gemini-...",
 print(client.models.generate_content(model="gemini-3.6-flash", contents="Hello!").text)
 ```
 
+## 音频转写 / 翻译
+
+复用同一套音频附件上传（需要登录态）：
+
+- `POST /v1/audio/transcriptions`：OpenAI 形状 multipart `file`，支持 `model`（Whisper 别名会映射到当前默认 Gemini 模型，也可直接传 `gemini-*`）、`language`、`prompt`、`response_format`（`json` / `text` / `verbose_json` / `srt` / `vtt`）。
+- `POST /v1/audio/translations`：同样的参数，翻译成英文。
+- `GET /v1/audio/transcriptions/stream`：WebSocket 分段转写（不是 Gemini Live）。客户端发送 `{"type":"audio.chunk","data":"<base64 PCM16 little-endian mono>"}`，可用 `session.update` / `audio.commit` / `audio.end`；服务端按静音/最长时长切段，发送 `transcript.segment` 和最终的 `session.done`。沉默阈值、最大段长、采样率可通过查询参数或 `session.update` 调整。没有实时音频输出，也没有逐词时间戳。
+
+```bash
+curl http://localhost:8083/v1/audio/transcriptions \
+  -H "Authorization: Bearer sk-gemini-..." \
+  -F file=@speech.wav -F model=whisper-1 -F language=en
+```
+
 ## MCP 工具
 
 除了 OpenAI 接口，同一个进程、同一个端口还挂了一个 **MCP server**，在 `/mcp` 上，
@@ -335,6 +403,8 @@ Claude Code / Cursor 这类 MCP 客户端直接调用。
 ## 管理面板
 
 `http://localhost:8083/admin`，用 `--admin-token` 登录。
+
+面板支持**简体中文 / English**，首次打开默认跟随浏览器/系统语言（读取 `navigator.languages`，`zh*` → 简体中文，其它 → English），右上角（登录页也有）可以切换并记住选择。语言表在 `index.html` 的 `LOCALE_REGISTRY` 里，新增语言只需加词典；登录失败会按 IP 限流，基于 Cookie 的管理写操作会校验同源 `Origin` 防 CSRF（Bearer/扩展请求不受影响）。
 
 - **概览** — 24h KPI + 请求量/P50 延迟双轴趋势图 + 模型/代理分组统计 + IP 限流用量 + 一键连通性诊断
 - **请求记录** — 明细列表（仅元数据，无 prompt/response 内容），状态/模型筛选 + 分页
@@ -570,6 +640,8 @@ cookie 池里免费号和付费号混着放时，长对话挑到免费号会换�
 
 ### 部署期配置 → `docker-compose.yml`
 
+设置环境变量 `LOG_JSON=1` 可把 stderr 日志输出为逐行 JSON（`{"ts","level","msg"}`），方便接入日志采集；默认仍是 `[HH:MM:SS] ...` 文本。
+
 只剩改了必须重启进程的：
 
 | 项 | 位置 |
@@ -781,10 +853,15 @@ Chrome 指纹得有别的理由（比如担心长期账号画像），不能指�
 |---|---|---|
 | `POST /v1/chat/completions` | ✅ | 真流式：上游每出一帧就转发增量（实测 400 字中文回答产生 40 个 chunk）。chunk 序列为 `delta{role}` → `delta{content}`×N → 空 `delta`+`finish_reason` → `[DONE]`。带 `tools` 时正文照样逐段推，只把 tool_call 块扣住、收完整解析后再发 |
 | `POST /v1/responses` | ✅ | OpenAI Responses API（Codex CLI 用）。真流式，事件序列逐段推；工具调用同上 |
+| `POST /v1/messages` | ✅ | Anthropic Messages API（Claude Code / Anthropic SDK）。文本、图片、文档、tool_use/tool_result 和 SSE；无上游对应的采样参数收下忽略 |
+| `POST /v1/messages/count_tokens` | ✅ | 本地 token 估算，返回 Anthropic 形状的 `input_tokens` |
+| `POST /v1/images/generations`、`/v1/images/edits` | ✅ | OpenAI Images API，返回 data URL 或 `b64_json`；`n>1` 拒绝 |
+| `/v1/files`、`/v1/files/{id}`、`/v1/files/{id}/content` | ✅ | 本地文件存储；`file_id` 可用于 `input_file` / `input_image` 附件 |
 | `GET /v1/models` | ✅ | 匿名只列 2 个文本模型，池里有 cookie 时再列出要登录的那些 |
 | `GET /` | ✅ | 健康检查，不鉴权，返回 status/version/models |
 | `/v1beta/models/…`（Google 原生格式） | ✅ | 见 [Gemini 原生接口](#gemini-原生接口) |
-| `/v1/embeddings`、`/v1/images/*`、`/v1/audio/*` | ❌ | 未实现，返回 404 |
+| `/v1/audio/transcriptions`、`/v1/audio/translations` | ✅ | 复用音频附件上传和 Gemini 对话；支持 json/text/verbose_json/srt/vtt；另有 `/v1/audio/transcriptions/stream` WebSocket 分段转写 |
+| `/v1/embeddings`、`/v1/images/*` | ❌ | 未实现，返回 404 |
 | Function calling | ⚠️ | Prompt 级实现（让模型输出 ` ```tool_call``` ` 块，按 JSON 解析出完整调用），不是真协议层。**查私有数据/内部系统类可靠**，但 Gemini 自己能做的（如查天气）会被它直接回答，有副作用的动作（如发邮件）会被拒绝。**agentic 客户端（Codex 等）已可用**：4.11.0 前它们几十 KB 的系统提示会把工具指令冲没导致「已读乱回」，现已修复；4.12.0 起工具结果压成清爽成功/失败信号，弱模型不再因「命令无输出」误判失败而反复重试（实测同一任务从 26 轮循环降到 2-4 轮收尾）|
 | `tool_choice` | ⚠️ | `none` 完全不注入工具定义；`required` 和指定函数会加强制措辞、并把其余工具从 prompt 裁掉。但 prompt 级实现**无法真正强制**——实测模型自己答得上来的问题（天气、2+2）即使 `required` 也照样直接作答 |
 | `stream_options.include_usage` | ✅ | 在 `finish_reason` 之后补一个 `choices` 为空的 usage chunk |
@@ -793,7 +870,7 @@ Chrome 指纹得有别的理由（比如担心长期账号画像），不能指�
 | 采样参数 | ➖ | `temperature` / `top_p` / `max_tokens` / `stop` / `seed` / `presence_penalty` / `frequency_penalty` **收下即忽略，不报错**。Gemini 网页协议没有这些旋钮 |
 | `response_format` / `logprobs` | ➖ | 未实现，收下即忽略 |
 | Vision / 图片输入 | ⚠️ | **挂 cookie 时可用**：`image_url`（chat）和 `input_image`（responses）都认，支持 `data:` URL 和 http(s) 链接，单张 12MB 封顶。匿名态返回 400——匿名**能**把图传上去（`content-push.googleapis.com/upload/` 两步 resumable），但对话里引用被上游拒绝（`BardErrorInfo 1100`） |
-| Audio | ❌ | 传 `input_audio` 返回 400。网页端有音乐生成（Lyria 3），需要登录态 |
+| Audio | ✅ | `input_audio`（wav/mp3）和 `file` 音频附件可用，需要登录态；也支持 `/v1/audio/transcriptions` 与 WebSocket 分段转写。网页端有音乐生成（Lyria 3），需要登录态 |
 
 ## 项目结构
 

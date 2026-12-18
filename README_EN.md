@@ -75,7 +75,10 @@ The projects most often compared with this one are the Python [Sophomoresty/gemi
 ## Features
 
 **API**
-- OpenAI-compatible: `/v1/chat/completions`, `/v1/models`, `/v1/responses`
+- OpenAI-compatible: `/v1/chat/completions`, `/v1/models`, `/v1/responses`, `/v1/audio/transcriptions`, `/v1/audio/translations`
+- Anthropic-compatible: `/v1/messages`, `/v1/messages/count_tokens` (Claude Code / Anthropic SDK; text, images, documents, tool_use/tool_result and SSE)
+- OpenAI Images API: `/v1/images/generations`, `/v1/images/edits` (backed by `gemini-image`)
+- OpenAI Files API: `/v1/files` upload/list/content/delete, `file_id` usable in attachments; set `FILES_TTL_HOURS` to automatically expire stored files (unset = keep forever)
 - Gemini native format: `/v1beta/models/{model}:generateContent` / `:streamGenerateContent`, usable directly by Google's SDKs and gateways' Google providers, function calling included (see [Gemini native API](#gemini-native-api))
 - `/v1/videos`: OpenAI (Sora)-shaped async video generation — `POST` to create, `GET /v1/videos/{id}` to poll, `GET /v1/videos/{id}/content` to download the MP4 (needs a signed-in Pro cookie)
   - image → video: `input_reference` (start frame) as a data/http(s) URL, `{"image_url": …}`, or a multipart file (OpenAI SDK shape)
@@ -192,6 +195,49 @@ gemini-web2api-go v4.33.0
 
 An API key is generated on first boot. The banner masks it; the full value is on the **Settings** page of the admin panel.
 
+### Install as a service (optional)
+
+The repository includes service installers:
+
+```bash
+# macOS (launchd) / Linux (systemd), current user by default
+scripts/install-service.sh --binary "$(pwd)/gemini-web2api-go" \
+  --config ~/.config/gemini-web2api/config.json
+scripts/install-service.sh --status
+scripts/install-service.sh --uninstall
+
+# System-wide (sudo): LaunchDaemon on macOS (starts at boot), system unit on Linux
+sudo scripts/install-service.sh --system --binary /usr/local/bin/gemini-web2api-go \
+  --config /etc/gemini-web2api/config.json --data-dir /var/lib/gemini-web2api
+
+# Print the generated plist/unit without installing
+scripts/install-service.sh --dry-run
+
+# Windows (elevated PowerShell; registers a startup Scheduled Task)
+.\scripts\install-service.ps1 -Binary .\gemini-web2api-go.exe
+```
+
+- A missing `config.json` is copied from `config.example.json` (mode 600); set `admin_token` before exposing the panel.
+- Logs go to `gemini-web2api.log` in the data directory. A user-level macOS LaunchAgent starts at login; use `--system` for a LaunchDaemon that starts at boot.
+- Run `scripts/install-service.sh --help`; the PowerShell script supports `-Status`, `-Uninstall` and `-DryRun`.
+
+The binary also exposes built-in commands (no scripts required):
+
+```bash
+gemini-web2api-go service install --config ~/.config/gemini-web2api/config.json
+gemini-web2api-go service status
+gemini-web2api-go service uninstall
+
+gemini-web2api-go update --check          # compare with the latest GitHub release
+gemini-web2api-go update --apply --restart --service-label <label>  # verify SHA256SUMS.txt, back up old binary, restart
+
+gemini-web2api-go import-cookies --browser auto       # read local Chrome/Firefox Gemini cookies and sync them to the Cookie pool
+gemini-web2api-go print-client-config --format all    # print OpenCode / Codex / Claude Code / Cursor / MCP config
+gemini-web2api-go healthcheck                          # GET / and check {"status":"ok"} (monitoring / Docker HEALTHCHECK)
+```
+
+**Auto-update**: set `"auto_update": true` in `config.json` (or `AUTO_UPDATE=1`). Two minutes after startup, then every 6 hours, the process checks GitHub releases; when a newer version exists it downloads, verifies `SHA256SUMS.txt`, backs up the old binary as `.bak`, atomically replaces it and exits so launchd/systemd (`KeepAlive`/`Restart=always`) restarts on the new binary. Only use this under a service supervisor; do not enable it for foreground runs. Replacing a running `.exe` is not supported on Windows.
+
 ### Making a call
 
 ```bash
@@ -226,6 +272,14 @@ curl.exe --% http://127.0.0.1:8083/v1/chat/completions -H "Content-Type: applica
 ```
 
 > Got it running? A ⭐ helps: GitHub topic pages rank by stars, and that is how most people find this project. Issues and ideas are welcome, and if you have improved something in a fork, send it back as a PR.
+
+## Admin security and backup
+
+- Optional admin TOTP 2FA: set `admin_totp_secret` in config (or `ADMIN_TOTP_SECRET`). `gemini-web2api-go totp` generates a secret / current code / otpauth URL; the login page accepts a TOTP field.
+- Session management and audit: the admin panel has a Sessions & audit page; `GET /admin/api/sessions` and `DELETE /admin/api/sessions` (optional `?id=` hash) manage sessions.
+- Audit log: `GET /admin/api/audit?limit=100` (login success/failure, logout, session revocations).
+- `gemini-web2api-go backup [--output DIR] [--keep N]` / `restore --from DIR --yes`: online SQLite snapshot + config backup/restore; not available for non-SQLite `SQL_DSN` deployments.
+- MCP gains a `transcribe_audio` tool (base64 audio → text).
 
 ## Connecting clients
 
@@ -303,6 +357,20 @@ client = genai.Client(api_key="sk-gemini-...",
 print(client.models.generate_content(model="gemini-3.6-flash", contents="Hello!").text)
 ```
 
+## Audio transcription / translation
+
+Reuses the same signed-in audio attachment path:
+
+- `POST /v1/audio/transcriptions`: OpenAI-shaped multipart `file`, supports `model` (Whisper aliases map to the configured Gemini default; explicit `gemini-*` names accepted), `language`, `prompt`, `response_format` (`json` / `text` / `verbose_json` / `srt` / `vtt`).
+- `POST /v1/audio/translations`: same parameters, translates to English.
+- `GET /v1/audio/transcriptions/stream`: WebSocket segmented transcription (**not Gemini Live**). Client sends `{"type":"audio.chunk","data":"<base64 PCM16 little-endian mono>"}`, optionally `session.update` / `audio.commit` / `audio.end`; server segments on silence/max duration and emits `transcript.segment` plus final `session.done`. Silence threshold, max segment length and sample rate are configurable via query params or `session.update`. No realtime audio output and no word-level timestamps.
+
+```bash
+curl http://localhost:8083/v1/audio/transcriptions \
+  -H "Authorization: Bearer sk-gemini-..." \
+  -F file=@speech.wav -F model=whisper-1 -F language=en
+```
+
 ## MCP tools
 
 Besides the OpenAI API, the same process and port also serves an **MCP server** at `/mcp`,
@@ -346,6 +414,8 @@ URL's content) is not implemented yet.
 ## Admin panel
 
 `http://localhost:8083/admin`, log in with `--admin-token`.
+
+The panel supports **English / Simplified Chinese**. On first load it follows the browser/system language (`navigator.languages`; `zh*` → Simplified Chinese, anything else → English), and a selector on the login page and top bar remembers your choice. Locales live in `LOCALE_REGISTRY` in `index.html` — adding a language is one dictionary entry. Failed admin logins are rate-limited per IP, and cookie-authenticated admin mutations require a same-origin `Origin` (Bearer/extension requests are exempt).
 
 - **Overview** — 24h KPIs, request volume / P50 latency dual-axis chart, per-model and per-proxy breakdowns, IP rate-limit usage, one-click connectivity check
 - **Requests** — request log (metadata only, no prompt/response content), status/model filters, pagination
@@ -528,6 +598,8 @@ Both live in the database. Saved values are never echoed back (the cookie only r
 
 ### Deploy-time config → `docker-compose.yml`
 
+Set `LOG_JSON=1` to write stderr logs as one JSON object per line (`{"ts","level","msg"}`) for log collectors; the default remains `[HH:MM:SS] ...` text.
+
 What's left is only what requires restarting the process:
 
 | Item | Where |
@@ -677,10 +749,15 @@ This does not change the blocking threshold, though: in a same-start comparison,
 |---|---|---|
 | `POST /v1/chat/completions` | ✅ | Real streaming: every upstream frame is forwarded as a delta (a 400-character Chinese answer produced 40 chunks). Chunk sequence is `delta{role}` → `delta{content}`×N → empty `delta` + `finish_reason` → `[DONE]`. With `tools`, text still streams as it arrives; only the tool_call block is held back, parsed once complete, then sent |
 | `POST /v1/responses` | ✅ | OpenAI Responses API (used by Codex CLI). Real streaming, events emitted as they arrive; tool calls handled as above |
+| `POST /v1/messages` | ✅ | Anthropic Messages API (Claude Code / Anthropic SDK). Text, images, documents, tool_use/tool_result and SSE; sampling fields with no upstream equivalent are accepted and ignored. |
+| `POST /v1/messages/count_tokens` | ✅ | Local token estimate returned in Anthropic `input_tokens` shape. |
+| `POST /v1/images/generations`, `/v1/images/edits` | ✅ | OpenAI Images API, data URL or `b64_json`; `n>1` rejected |
+| `/v1/files`, `/v1/files/{id}`, `/v1/files/{id}/content` | ✅ | Local file store; `file_id` works in `input_file` / `input_image` attachments |
 | `GET /v1/models` | ✅ | Only the 2 text models anonymously; the login-only ones are listed once the pool has a cookie |
 | `GET /` | ✅ | Health check, unauthenticated, returns status/version/models |
 | `/v1beta/models/…` (Google native format) | ✅ | See [Gemini native API](#gemini-native-api) |
-| `/v1/embeddings`, `/v1/images/*`, `/v1/audio/*` | ❌ | Not implemented, return 404 |
+| `/v1/audio/transcriptions`, `/v1/audio/translations` | ✅ | Reuses audio attachments + Gemini chat; json/text/verbose_json/srt/vtt; plus `/v1/audio/transcriptions/stream` WebSocket segmented transcription |
+| `/v1/embeddings`, `/v1/images/*` | ❌ | Not implemented, return 404 |
 | Function calling | ⚠️ | Prompt-level implementation (the model emits a ` ```tool_call``` ` block that we parse as JSON), not a real protocol layer. **Reliable for looking up private data or internal systems**, but anything Gemini can answer itself (the weather) gets answered directly, and side-effecting actions (sending email) are refused. **Agentic clients (Codex, etc.) now work**: before 4.11.0 their tens-of-KB system prompts buried our tool instructions and caused off-topic replies; fixed now. Since 4.12.0 tool results are condensed into a clear success/failure signal, so weak models no longer misread a no-output success as a failure and loop retrying (measured: the same task dropped from 26 loops to 2-4 before it concludes) |
 | `tool_choice` | ⚠️ | `none` injects no tool definitions at all; `required` and a named function add mandatory wording and drop the other tools from the prompt. A prompt-level layer **cannot truly force it** — in testing, questions the model can answer itself (weather, 2+2) were answered directly even under `required` |
 | `stream_options.include_usage` | ✅ | Emits a usage chunk with an empty `choices` array after `finish_reason` |
@@ -689,7 +766,7 @@ This does not change the blocking threshold, though: in a same-start comparison,
 | Sampling params | ➖ | `temperature` / `top_p` / `max_tokens` / `stop` / `seed` / `presence_penalty` / `frequency_penalty` are **accepted and ignored, not rejected**. Gemini's web protocol has no such knobs |
 | `response_format` / `logprobs` | ➖ | Not implemented, accepted and ignored |
 | Vision / image input | ⚠️ | **Works with a cookie**: both `image_url` (chat) and `input_image` (responses) are accepted, from `data:` URLs or http(s) links, up to 12MB per image. Anonymous returns 400 — anonymous upload **does** work (`content-push.googleapis.com/upload/`, two-step resumable), but referencing the uploaded file in a conversation is refused upstream (`BardErrorInfo 1100`) |
-| Audio | ❌ | Sending `input_audio` returns 400. The web app has music generation (Lyria 3), signed-in only |
+| Audio | ✅ | `input_audio` (wav/mp3) and `file` audio attachments work, signed-in only; also `/v1/audio/transcriptions` and WebSocket segmented transcription. The web app has music generation (Lyria 3), signed-in only |
 
 ## Project layout
 
