@@ -3,6 +3,7 @@ package app
 import "testing"
 
 func TestApplyNoHangSlots(t *testing.T) {
+	t.Setenv("GEMINI_WEB_NO_HANG_49", "")
 	const ws = tierWorkspace
 	cases := []struct {
 		mode     int

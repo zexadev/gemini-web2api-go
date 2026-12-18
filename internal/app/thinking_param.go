@@ -5,8 +5,8 @@ import "strings"
 // 客户端的思考强度参数（#131）：reasoning_effort（Chat Completions）、reasoning.effort（Responses）、
 // generationConfig.thinkingConfig.thinkingLevel / thinkingBudget（Gemini 原生）。
 //
-// 只在同一模型的普通版和 -thinking 版之间切。中档（线值 4）由本地扩展模型映射到
-// -thinking-medium；Helium/Neon 的实际支持情况由上游账号实测并记录在本地补丁说明中。
+// 只在同一模型的普通版和 -thinking 版之间切。中档（线值 4）由支持它的模型映射到
+// -thinking-medium；Helium / Neon 的中档由 Gemini 网页端的已登录账号实测。
 
 type thinkingChoice int
 
