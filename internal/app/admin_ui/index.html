@@ -442,7 +442,7 @@ const pages = {
         <div class="stack">
         <div class="panel">
           <h2>距离封禁红线
-            <span class="controls"><button onclick="refreshPage()">刷新</button></span>
+            <span class="controls"><button class="btn muted" onclick="resetRuntimeState()">重置限流状态</button><button onclick="refreshPage()">刷新</button></span>
           </h2>
           <div class="slot-scroll">
             ${(usage.items || []).map(u => {
@@ -2091,6 +2091,19 @@ async function clearLogBuffer() {
 // 主动重新拉当前页的数据（「刷新」按钮、增删改之后回填）
 function refreshPage() { return switchPage(currentPage, true); }
 
+async function resetRuntimeState() {
+  const ok = await modalConfirm({
+    title: '重置本地状态',
+    desc: '清零本机内存中的限流窗口、并发计数和严格模型冷却状态吗？（不改代理池、Cookie 池或账号配置）',
+    confirmText: '重置', danger: true,
+  });
+  if (!ok) return;
+  const r = await api('api/reset-state', { method: 'POST' });
+  if (r.error) { flash(t(r.error)); return; }
+  flash('本地状态已重置');
+  await refreshPage();
+}
+
 // 侧栏图标（Material Symbols 风格的简化路径，内联避免外部依赖）
 const ICONS = {
   dashboard: '<path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/>',
@@ -2454,6 +2467,11 @@ const I18N_EN = {
   '匿名': 'Anonymous',
   '直连': 'Direct',
   '管理员 Token': 'Admin Token',
+  '重置限流状态': 'Reset local state',
+  '重置本地状态': 'Reset local state',
+  '清零本机内存中的限流窗口、并发计数和严格模型冷却状态吗？（不改代理池、Cookie 池或账号配置）':
+    'Clear in-memory rate-limit windows, inflight counters and strict-model cooldowns? (Proxy pool, Cookie pool and account config are not changed.)',
+  '本地状态已重置': 'Local state reset',
   '登录': 'Log in',
   'Token 错误': 'Wrong token',
   '24 小时请求': '24h Requests',
