@@ -34,6 +34,7 @@ func readAPIBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
 	}
 	return body, 0, nil
 }
+
 const maxAttachmentFiles = 10
 
 // Chat 写法是 {type:file,file:{filename,file_data}}，Responses 是 input_file。
@@ -50,39 +51,55 @@ func materializeDocument(part map[string]interface{}, idx int) (pendingUpload, e
 	fail := func(reason string) (pendingUpload, error) {
 		return pendingUpload{}, fmt.Errorf("file %d: %s", idx, reason)
 	}
-	if getStr(file, "file_id") != "" || getStr(file, "file_url") != "" {
-		return fail("file_id and file_url are unsupported; supply filename and base64 file_data")
-	}
 	name := getStr(file, "filename")
+	declared := getStr(file, "mime_type")
+	var data []byte
+	if fid := getStr(file, "file_id"); fid != "" {
+		meta, raw, err := fileStoreGet(fid)
+		if err != nil {
+			return fail("unknown file_id")
+		}
+		if name == "" {
+			name = meta.Filename
+		}
+		if declared == "" {
+			declared = meta.Mime
+		}
+		data = raw
+	} else {
+		if getStr(file, "file_url") != "" {
+			return fail("file_url is unsupported; supply filename and base64 file_data or file_id")
+		}
+		payload := getStr(file, "file_data")
+		if strings.HasPrefix(payload, "data:") {
+			comma := strings.IndexByte(payload, ',')
+			if comma < 0 || !strings.HasSuffix(payload[:comma], ";base64") {
+				return fail("expected a base64 data URL")
+			}
+			fromURL := strings.TrimSuffix(payload[5:comma], ";base64")
+			if fromURL != "" {
+				if declared != "" {
+					a, e1 := normalizeFileMIME(declared)
+					b, e2 := normalizeFileMIME(fromURL)
+					if e1 != nil || e2 != nil || a != b {
+						return fail("conflicting MIME types")
+					}
+				}
+				declared = fromURL
+			}
+			payload = payload[comma+1:]
+		}
+		if len(payload) > base64.StdEncoding.EncodedLen(maxFileBytes) {
+			return fail(fmt.Sprintf("exceeds the %d MiB inline file limit", maxFileBytes>>20))
+		}
+		var err error
+		data, err = base64.StdEncoding.Strict().DecodeString(payload)
+		if err != nil {
+			return fail("invalid base64 file_data")
+		}
+	}
 	if strings.TrimSpace(name) == "" || len(name) > 255 || !utf8.ValidString(name) || strings.ContainsAny(name, "/\\") || strings.ContainsFunc(name, unicode.IsControl) {
 		return fail("invalid filename")
-	}
-	payload := getStr(file, "file_data")
-	declared := getStr(file, "mime_type")
-	if strings.HasPrefix(payload, "data:") {
-		comma := strings.IndexByte(payload, ',')
-		if comma < 0 || !strings.HasSuffix(payload[:comma], ";base64") {
-			return fail("expected a base64 data URL")
-		}
-		fromURL := strings.TrimSuffix(payload[5:comma], ";base64")
-		if fromURL != "" {
-			if declared != "" {
-				a, e1 := normalizeFileMIME(declared)
-				b, e2 := normalizeFileMIME(fromURL)
-				if e1 != nil || e2 != nil || a != b {
-					return fail("conflicting MIME types")
-				}
-			}
-			declared = fromURL
-		}
-		payload = payload[comma+1:]
-	}
-	if len(payload) > base64.StdEncoding.EncodedLen(maxFileBytes) {
-		return fail(fmt.Sprintf("exceeds the %d MiB inline file limit", maxFileBytes>>20))
-	}
-	data, err := base64.StdEncoding.Strict().DecodeString(payload)
-	if err != nil {
-		return fail("invalid base64 file_data")
 	}
 	if len(data) == 0 || len(data) > maxFileBytes {
 		return fail(fmt.Sprintf("expected a nonempty file within the %d MiB inline file limit", maxFileBytes>>20))
