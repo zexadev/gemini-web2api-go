@@ -167,9 +167,18 @@ func loadInputAttachment(a inputAttachment, proxyURL string, idx int) (pendingUp
 		return materializeDocument(a.part, idx)
 	}
 	if a.fileIDOnly() {
-		// file_id 指向 OpenAI 文件接口里存的文件，我们没有那个接口、取不到字节。
-		// 跳过的话模型看不到图、客户端也不知道，所以明确报错（input_file 同理）。
-		return pendingUpload{}, fmt.Errorf("image %d: file_id is unsupported; supply image_url as a data URL or an http(s) URL", idx)
+		meta, data, err := fileStoreGet(getStr(a.part, "file_id"))
+		if err != nil {
+			return pendingUpload{}, fmt.Errorf("image %d: %v", idx, err)
+		}
+		if !strings.HasPrefix(meta.Mime, "image/") {
+			return pendingUpload{}, fmt.Errorf("image %d: file_id is not an image (mime %s)", idx, meta.Mime)
+		}
+		name := meta.Filename
+		if name == "" {
+			name = fmt.Sprintf("image%d%s", idx, inlineFileName(meta.Mime))
+		}
+		return pendingUpload{Data: data, Name: name, Mime: meta.Mime, Kind: 1}, nil
 	}
 	return materializeImage(a.src, proxyURL, idx)
 }
