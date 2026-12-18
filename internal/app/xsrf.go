@@ -64,12 +64,23 @@ var (
 	fetchPageTokensFn = fetchPageTokens
 )
 
-var snlm0eRe = regexp.MustCompile(`"SNlM0e":"([^"]{10,200})"`)
+// Gemini 页面按浏览器/账号语言返回不同文案。我们只依赖页面里的稳定 JSON 字段
+// (SNlM0e/qKIAYe/Ylro7b/cfb2h)，不依赖任何可见文案；同时所有页面和 API 请求都带
+// hl=en + Accept-Language: en，避免账号语言把页面切成别的语言。
+const geminiUILocale = "en"
+
+// geminiPageURL is the localized web-app page. Token fields are language-independent,
+// but forcing English keeps regexes, fixture diffs and error diagnostics stable.
+func geminiPageURL(authuser int) string {
+	return geminiBase(authuser) + "/app?hl=" + geminiUILocale
+}
+
+var snlm0eRe = regexp.MustCompile(`"SNlM0e"\s*:\s*"([^"]{10,200})"`)
 
 // 上传要的两个页面参数，跟 XSRF token 同页取，省一次页面请求。
-var pushIDRe = regexp.MustCompile(`"qKIAYe":"([^"]{4,400})"`)
+var pushIDRe = regexp.MustCompile(`"qKIAYe"\s*:\s*"([^"]{4,400})"`)
 
-var pctxRe = regexp.MustCompile(`"Ylro7b":"([^"]{4,400})"`)
+var pctxRe = regexp.MustCompile(`"Ylro7b"\s*:\s*"([^"]{4,400})"`)
 
 // cookieKey 用 cookie 的短摘要当缓存键，避免把整串凭证塞进 map key。
 func cookieKey(cookie string) string {
@@ -259,7 +270,7 @@ func appPageHeaders() map[string]string {
 // cookie 传空串就是匿名抓（页面照样返回，只是没有登录态字段）。
 // authuser>0 抓 /u/N/app，页面里的 token 才是第 N 个号的。
 func fetchAppPage(cookie string, authuser int, proxyURL string) ([]byte, error) {
-	pageURL := geminiBase(authuser) + "/app"
+	pageURL := geminiPageURL(authuser)
 	headers := appPageHeaders()
 	if cookie != "" {
 		headers["Cookie"] = cookie

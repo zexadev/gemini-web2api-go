@@ -495,7 +495,7 @@ var (
 	trailingBareURLRe  = regexp.MustCompile(`https?://[^\s)\]>` + "`" + `"'<]+$`)
 	// 帧尾半截的引用标记（[ / [cite / [cite: 1 …）：下一帧补全后会被 stripCiteMarkers 删掉，
 	// 先发出去就跟已发正文对不上前缀了。
-	trailingCiteRe     = regexp.MustCompile(`\[(?:c(?:i(?:t(?:e(?:_[a-z]*|:[^\]\n]*)?)?)?)?)?$`)
+	trailingCiteRe = regexp.MustCompile(`\[(?:c(?:i(?:t(?:e(?:_[a-z]*|:[^\]\n]*)?)?)?)?)?$`)
 )
 
 // trimUnstableTrailingLink 去掉帧尾还没稳定的 URL / Markdown 自动链接片段（来自 #111）。
@@ -1311,7 +1311,7 @@ func buildGeminiHeaders(cookieStr, sapisid, hexID string) map[string]string {
 		"Accept-Language": "en-US,en;q=0.9",
 		"Content-Type":    "application/x-www-form-urlencoded;charset=UTF-8",
 		"Origin":          "https://gemini.google.com",
-		"Referer":         "https://gemini.google.com/app",
+		"Referer":         geminiPageURL(0),
 		"X-Same-Domain":   "1",
 		"X-Goog-AuthUser": "0",
 		// 这两个浏览器每次都发，值是固定的。
@@ -1337,7 +1337,7 @@ func setAuthUserHeaders(h map[string]string, authuser int) {
 	if authuser <= 0 {
 		return
 	}
-	h["Referer"] = geminiBase(authuser) + "/app"
+	h["Referer"] = geminiPageURL(authuser)
 	h["X-Goog-AuthUser"] = strconv.Itoa(authuser)
 }
 

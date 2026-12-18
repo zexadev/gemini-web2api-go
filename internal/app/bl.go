@@ -24,7 +24,7 @@ var (
 // bl 变化的粒度是天，隔几小时看一眼足够。
 const blTTL = 6 * time.Hour
 
-var cfb2hRe = regexp.MustCompile(`"cfb2h":"([^"]{10,120})"`)
+var cfb2hRe = regexp.MustCompile(`"cfb2h"\s*:\s*"([^"]{10,120})"`)
 
 // blValueRe 卡住形状：boq_<服务名>_<8位日期>.<2位>_p<数字>。
 // 页面上的 cfb2h 理论上就是这个格式，但它是外部输入，直接拿去拼 URL 等于让

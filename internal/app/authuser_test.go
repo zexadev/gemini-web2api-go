@@ -52,11 +52,11 @@ func TestXSRFCachePerAuthUser(t *testing.T) {
 func TestSetAuthUserHeaders(t *testing.T) {
 	h := buildGeminiHeaders("", "", "")
 	setAuthUserHeaders(h, 0)
-	if h["Referer"] != "https://gemini.google.com/app" || h["X-Goog-AuthUser"] != "0" {
+	if h["Referer"] != "https://gemini.google.com/app?hl=en" || h["X-Goog-AuthUser"] != "0" {
 		t.Errorf("序号 0 不该改头: %v / %v", h["Referer"], h["X-Goog-AuthUser"])
 	}
 	setAuthUserHeaders(h, 2)
-	if h["Referer"] != "https://gemini.google.com/u/2/app" || h["X-Goog-AuthUser"] != "2" {
+	if h["Referer"] != "https://gemini.google.com/u/2/app?hl=en" || h["X-Goog-AuthUser"] != "2" {
 		t.Errorf("序号 2: %v / %v", h["Referer"], h["X-Goog-AuthUser"])
 	}
 }
