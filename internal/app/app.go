@@ -159,6 +159,7 @@ func Run() {
 		mux.HandleFunc("/admin/api/video-quota", requireAuth(handleAdminVideoQuota))
 		mux.HandleFunc("/admin/api/quota", requireAuth(handleAdminQuota))
 		mux.HandleFunc("/admin/api/logs", requireAuth(handleAdminLogs))
+		mux.HandleFunc("/admin/api/reset-state", requireAuth(handleAdminResetState))
 	}
 
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
