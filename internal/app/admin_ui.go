@@ -33,6 +33,10 @@ func handleAdminUI(w http.ResponseWriter, r *http.Request) {
 	} else {
 		path = path[len("/admin/"):]
 	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
 	f, err := sub.Open(path)
 	if err != nil {
 		http.NotFound(w, r)

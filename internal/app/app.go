@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net"
@@ -16,7 +17,16 @@ func logf(format string, args ...interface{}) {
 	msg := fmt.Sprintf(format, args...)
 	raw := fmt.Sprintf("[%s] %s", now.Format("15:04:05"), msg)
 	if rtCfg().LogRequests {
-		fmt.Fprintln(os.Stderr, raw)
+		if os.Getenv("LOG_JSON") == "1" {
+			line, _ := json.Marshal(map[string]string{
+				"ts":    now.Format(time.RFC3339),
+				"level": "info",
+				"msg":   msg,
+			})
+			fmt.Fprintln(os.Stderr, string(line))
+		} else {
+			fmt.Fprintln(os.Stderr, raw)
+		}
 	}
 	globalLogBuffer.Add(now, msg, raw)
 }
@@ -34,6 +44,10 @@ func maskKey(k string) string {
 
 // Run 是进程入口，由根目录的 main.go 调用。
 func Run() {
+	if len(os.Args) > 1 && os.Args[1] == "totp" {
+		runTOTPCommand(os.Args[2:])
+		return
+	}
 	port := flag.Int("port", 0, "listening port (default: 8083 or config.json)")
 	configPath := flag.String("config", "", "path to config.json")
 	cookieFile := flag.String("cookie-file", "", "path to cookie file")
@@ -74,6 +88,9 @@ func Run() {
 	}
 	if envTok := os.Getenv("ADMIN_TOKEN"); envTok != "" && cfg.AdminToken == "" {
 		cfg.AdminToken = envTok
+	}
+	if envTOTP := os.Getenv("ADMIN_TOTP_SECRET"); envTOTP != "" && cfg.AdminTOTPSecret == "" {
+		cfg.AdminTOTPSecret = envTOTP
 	}
 
 	// boot DB and load proxy pool
@@ -159,6 +176,8 @@ func Run() {
 		mux.HandleFunc("/admin/api/video-quota", requireAuth(handleAdminVideoQuota))
 		mux.HandleFunc("/admin/api/quota", requireAuth(handleAdminQuota))
 		mux.HandleFunc("/admin/api/logs", requireAuth(handleAdminLogs))
+		mux.HandleFunc("/admin/api/sessions", requireAuth(handleAdminSessions))
+		mux.HandleFunc("/admin/api/audit", requireAuth(handleAdminAudit))
 	}
 
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)

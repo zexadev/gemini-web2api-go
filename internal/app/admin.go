@@ -55,11 +55,27 @@ func requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, 401, map[string]string{"error": "unauthorized"})
 			return
 		}
+		// Cookie-authenticated mutations must be same-origin (CSRF guard).
+		// Bearer/query-token callers (scripts, the browser extension) are exempt.
+		if mutatingMethod(r.Method) && requestUsesCookieAuth(r) && !sameOriginRequest(r) {
+			writeJSON(w, 403, map[string]string{"error": "cross-origin request rejected"})
+			return
+		}
 		next(w, r)
 	}
 }
 
 func handleAdminLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	ip := clientIP(r)
+	if ok, retry := adminLoginGuard.allow(ip, time.Now()); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds()+0.999)))
+		writeJSON(w, 429, map[string]string{"error": "too many attempts"})
+		return
+	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		writeJSON(w, 400, map[string]string{"error": "bad body"})
@@ -67,15 +83,26 @@ func handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Token string `json:"token"`
+		TOTP  string `json:"totp"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "bad json"})
 		return
 	}
 	if cfg.AdminToken != "" && subtle.ConstantTimeCompare([]byte(req.Token), []byte(cfg.AdminToken)) != 1 {
+		adminLoginGuard.fail(ip, time.Now())
+		auditAdmin("login_failed", ip, "bad_token")
 		writeJSON(w, 401, map[string]string{"error": "invalid token"})
 		return
 	}
+	if cfg.AdminTOTPSecret != "" && !verifyTOTP(cfg.AdminTOTPSecret, req.TOTP, time.Now()) {
+		adminLoginGuard.fail(ip, time.Now())
+		auditAdmin("login_failed", ip, "bad_totp")
+		writeJSON(w, 401, map[string]string{"error": "invalid TOTP code"})
+		return
+	}
+	adminLoginGuard.reset(ip)
+	auditAdmin("login_ok", ip, "")
 	tok := newSessionToken()
 	createSession(tok, sessionTTL)
 	http.SetCookie(w, &http.Cookie{
@@ -84,6 +111,7 @@ func handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		MaxAge:   int(sessionTTL.Seconds()),
 		HttpOnly: true,
+		Secure:   r.TLS != nil,
 		SameSite: http.SameSiteLaxMode,
 	})
 	writeJSON(w, 200, map[string]bool{"ok": true})
@@ -93,7 +121,11 @@ func handleAdminLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookieName); err == nil {
 		_, _ = getDB().Exec(`DELETE FROM sessions WHERE token=?`, c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: "", Path: "/", MaxAge: -1})
+	auditAdmin("logout", clientIP(r), "")
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookieName, Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode,
+	})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -734,12 +766,13 @@ func errorBreakdown(since int64) []map[string]interface{} {
 
 // handleAdminLogs — GET /admin/api/logs (or DELETE /admin/api/logs)
 // Query parameters:
-//   tail: number of log entries (default 100, max 1000)
-//   since_id: return entries with ID > since_id
-//   source: filter by subsystem (e.g. rotate, cookie, bl, db)
-//   level: filter by level (INFO, WARN, ERROR)
-//   q: search keyword
-//   format: "text" (returns plain text logs) or "json" (default, structured JSON)
+//
+//	tail: number of log entries (default 100, max 1000)
+//	since_id: return entries with ID > since_id
+//	source: filter by subsystem (e.g. rotate, cookie, bl, db)
+//	level: filter by level (INFO, WARN, ERROR)
+//	q: search keyword
+//	format: "text" (returns plain text logs) or "json" (default, structured JSON)
 func handleAdminLogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "DELETE" {
 		globalLogBuffer.Clear()
