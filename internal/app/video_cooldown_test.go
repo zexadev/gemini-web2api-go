@@ -151,3 +151,20 @@ func TestVideoJobMovesPastASignedOutAccount(t *testing.T) {
 		t.Fatal("a signed-out account is not out of video quota and must not be put in the cooldown")
 	}
 }
+
+// An upstream failure reply is not account quota: try the next account too.
+func TestVideoJobMovesPastAnUpstreamFailureReply(t *testing.T) {
+	var tried []int64
+	withVideoAccounts(t, 2, func(mc ModelConfig) (*StreamResult, error) {
+		tried = append(tried, mc.PinAccountID)
+		if len(tried) == 1 {
+			return &StreamResult{AccountID: mc.PinAccountID}, errUpstreamFailureReply
+		}
+		return &StreamResult{AccountID: mc.PinAccountID, Artifacts: []MediaArtifact{{Data: []byte("mp4"), Mime: "video/mp4"}}}, nil
+	})
+	j := newTestJob()
+	runVideoJob(j, nil)
+	if j.Status != "completed" || len(tried) != 2 || tried[0] == tried[1] {
+		t.Fatalf("job should retry on another account: status=%s err=%q tried=%v", j.Status, j.Error, tried)
+	}
+}

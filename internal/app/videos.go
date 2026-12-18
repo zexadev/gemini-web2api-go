@@ -304,6 +304,13 @@ func callOnVideoAccount(j *videoJob, mc ModelConfig, images []pendingUpload) (*S
 		if errors.As(err, &pinned) {
 			continue
 		}
+		// An upstream failure reply (inner[31]) is not tied to the prompt's quota and
+		// some accounts/egresses fail where another succeeds. Nothing was generated, so
+		// try the next account; if every account fails the last error is returned.
+		if errors.Is(err, errUpstreamFailureReply) {
+			logf("[video] %s: 账号 #%d 上游失败回复，换下一个账号", j.ID, acct.ID)
+			continue
+		}
 		return res, err
 	}
 	if exhausted, reset := videoPoolExhausted(); exhausted {
