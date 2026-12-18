@@ -92,7 +92,11 @@ func Run() {
 		case "OPTIONS":
 			handleOptions(w, r)
 		case "GET":
-			handleModels(w, r)
+			if wantsAnthropicModels(r) {
+				handleAnthropicModels(w, r)
+			} else {
+				handleModels(w, r)
+			}
 		default:
 			writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 		}
@@ -118,6 +122,9 @@ func Run() {
 		}
 	}))
 	// /v1/videos —— OpenAI(Sora) 形状的异步视频生成。POST 建任务，GET 轮询，GET .../content 下 MP4。
+	// OpenAI Images API, backed by the existing gemini-image media model.
+	mux.HandleFunc("/v1/images/generations", requireAPIKey(handleImageGenerations))
+	mux.HandleFunc("/v1/images/edits", requireAPIKey(handleImageEdits))
 	mux.HandleFunc("/v1/videos", requireAPIKey(handleCreateVideo))
 	mux.HandleFunc("/v1/videos/", requireAPIKey(handleVideoItem))
 	// Google 原生 Gemini API 形状（/v1beta/models/{model}:generateContent 等），给 Google SDK
