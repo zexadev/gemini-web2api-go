@@ -844,6 +844,7 @@ Helium (formerly 4 Hydrogen), and it now reports `Helium`. New configs should us
 
 Use `gemini-helium`, `gemini-helium-thinking` for High, or `gemini-helium-thinking-medium` / `reasoning_effort: "medium"` for Medium. The old `gemini-4-hydrogen` IDs remain supported as aliases. Any Google account's cookie works, free accounts included (on a free account the thinking variant has no High tier). These models are not exposed without a cookie.
 With `strict_model` enabled, replies from any other model are treated as downgrades and retried on another account; the request returns `429` when no account satisfies it. The web app's High tier is not the official API's `xhigh` tier, which this project does not expose.
+Some paid accounts may receive upstream `BardErrorInfo 1061` when requests include `inner[49]=40`. If affected, set `GEMINI_WEB_NO_HANG_49=1` in the proxy process environment to use alternate request slots. This process-wide opt-in changes slot selection only; account-tier and context-limit detection remain unchanged. It is unset by default.
 
 ### Can I use Gemini 4 Carbon (formerly 4 Argon) through this? How?
 

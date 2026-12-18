@@ -41,3 +41,30 @@ func TestApplyNoHangSlots(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyNoHangSlotsEnvironmentOverride(t *testing.T) {
+	cases := []struct {
+		name     string
+		env      string
+		mode     int
+		signedIn bool
+		want49   interface{}
+	}{
+		{"default mode 1 keeps anti-hang slot", "", 1, true, 40},
+		{"enabled mode 1 omits slot", "1", 1, true, nil},
+		{"enabled mode 3 uses zero slot", "1", 3, true, 0},
+		{"enabled mode 8 uses zero slot", "1", 8, true, 0},
+		{"enabled mode 3 leaves anonymous request alone", "1", 3, false, nil},
+		{"other values are ignored", "true", 3, true, 40},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GEMINI_WEB_NO_HANG_49", tc.env)
+			inner := make([]interface{}, innerSlots)
+			applyNoHangSlots(inner, tc.mode, tc.signedIn, 6, thinkingNormal)
+			if inner[49] != tc.want49 {
+				t.Errorf("inner[49]=%v, want %v", inner[49], tc.want49)
+			}
+		})
+	}
+}

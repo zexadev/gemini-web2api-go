@@ -941,6 +941,7 @@ Helium（原 4 Hydrogen），现在回报 `Helium`。新配置使用 `gemini-hel
 旧 ID `gemini-4-hydrogen` 及其 thinking 变体仍作为兼容别名。在管理面板导入任意 Google 账号的 cookie 就行，免费号也能用
 （免费号的思考版没有 High 档）；没配 cookie 时不暴露这些模型。
 开启 `strict_model` 后，其他模型的回答会按降级处理、换号重试，全池都不满足时返回 `429`。网页端的 High 档不等同于官方 API 的 `xhigh`，本项目不提供后者。
+少数付费账号可能在请求带 `inner[49]=40` 时收到上游 `BardErrorInfo 1061`。若遇到此问题，可在代理进程环境设置 `GEMINI_WEB_NO_HANG_49=1`，改用备用请求槽位；该开关是进程级的，只影响请求槽位，不改变账号等级或上下文限制判定。默认不启用。
 
 ### 能用 Gemini 4 Carbon（原 4 Argon）吗？怎么用？
 

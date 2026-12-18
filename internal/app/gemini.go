@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -265,6 +266,13 @@ func applyMode8Slots(inner []interface{}) {
 // tier 是 jSf9Qc 查到的档位（> 1 付费、tierWorkspace 是 Workspace 号、0 查不到，见 tier.go），
 // tw 是思考档（header 下标 15）。
 func applyNoHangSlots(inner []interface{}, mode int, signedIn bool, tier int, tw int) {
+	// Some paid accounts return BardErrorInfo 1061 when inner[49]=40 is sent,
+	// despite reporting a paid tier from jSf9Qc. This opt-in workaround uses
+	// the Workspace slot behavior for signed-in requests without changing the
+	// tier used elsewhere (for example, context-limit routing).
+	if signedIn && os.Getenv("GEMINI_WEB_NO_HANG_49") == "1" {
+		tier = tierWorkspace
+	}
 	paid := tier > 1
 	if mode == 8 {
 		applyMode8Slots(inner)
