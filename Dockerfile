@@ -47,5 +47,7 @@ USER nonroot:nonroot
 EXPOSE 8083
 
 ENV DB_PATH=/data/gemini.db
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["/app/gemini-web2api", "healthcheck", "--port", "8083"]
 ENTRYPOINT ["/app/gemini-web2api"]
 CMD ["--db", "/data/gemini.db", "--port", "8083"]

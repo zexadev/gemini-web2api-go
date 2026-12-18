@@ -449,6 +449,28 @@ type cookieJSONEntry struct {
 // cookieTargetHost 是这些 cookie 最终要发往的主机，用来按 domain 过滤导出文件。
 const cookieTargetHost = "gemini.google.com"
 
+// sensitiveCookieDomains are bearer-credential stores that must never be copied into
+// the Gemini cookie pool, even if a browser export/extension includes them by mistake.
+// The Gemini/host filter already drops them; this is an explicit defense-in-depth list.
+var sensitiveCookieDomains = []string{
+	"1password.com", "1passwordusercontent.com", "agilebits.com",
+	"bitwarden.com", "lastpass.com", "dashlane.com", "keepersecurity.com",
+	"proton.me", "protonmail.com", "keepass.info",
+}
+
+func isSensitiveCookieDomain(domain string) bool {
+	d := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(domain), "."))
+	if d == "" {
+		return false
+	}
+	for _, blocked := range sensitiveCookieDomains {
+		if d == blocked || strings.HasSuffix(d, "."+blocked) {
+			return true
+		}
+	}
+	return false
+}
+
 // cookieDomainMatches 按 RFC 6265 的 domain-match 规则判断这条 cookie 浏览器会不会发给
 // gemini.google.com。导出"全部 cookie"时会混进 youtube.com、accounts.google.com 之类的，
 // 那些不该进串里——尤其 accounts.google.com 也有一个 OSID，混进来会顶掉真正的那个。
@@ -474,7 +496,7 @@ func joinCookieEntries(arr []cookieJSONEntry, who string) (string, bool) {
 	for _, e := range arr {
 		name := strings.TrimSpace(e.Name)
 		val := strings.TrimSpace(e.Value)
-		if name == "" || val == "" || !cookieDomainMatches(e.Domain) {
+		if name == "" || val == "" || isSensitiveCookieDomain(e.Domain) || !cookieDomainMatches(e.Domain) {
 			continue
 		}
 		dl := len(strings.TrimPrefix(strings.TrimSpace(e.Domain), "."))
