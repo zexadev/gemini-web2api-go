@@ -117,6 +117,15 @@ CREATE TABLE IF NOT EXISTS accounts (
     authuser      INTEGER NOT NULL DEFAULT 0      -- 浏览器多号登录时的账号序号（/u/N），0 = 默认号
 );
 CREATE INDEX IF NOT EXISTS idx_accounts_pick ON accounts(status, last_used_at);
+
+CREATE TABLE IF NOT EXISTS admin_audit (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts       INTEGER NOT NULL,
+    ip       TEXT NOT NULL DEFAULT '',
+    action   TEXT NOT NULL,
+    detail   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_ts ON admin_audit(ts);
 `
 
 func getDB() *dbx {
