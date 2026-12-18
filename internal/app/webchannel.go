@@ -97,7 +97,7 @@ func (e *wcStatusError) httpStatus() int {
 // --- API key ---
 
 // 页面 WIZ 里的 d2zJAe。跟登录态无关（匿名页和登录页是同一个），按出口缓存不必要，全局一份。
-var wcKeyRe = regexp.MustCompile(`"d2zJAe":"(AIza[0-9A-Za-z_-]{35})"`)
+var wcKeyRe = regexp.MustCompile(`"d2zJAe"\s*:\s*"(AIza[0-9A-Za-z_-]{35})"`)
 
 const wcKeyTTL = 6 * time.Hour
 

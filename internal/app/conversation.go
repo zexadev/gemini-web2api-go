@@ -292,7 +292,7 @@ func parseConvIDs(raw string) (cid, rid, rcid, tok26 string) {
 func getAnonSession(proxyURL string) (string, error) {
 	req := func() (*http.Response, io.ReadCloser, []string, error) {
 		if proxyURL != "" {
-			r, err := http.NewRequest("GET", "https://gemini.google.com/app", nil)
+			r, err := http.NewRequest("GET", geminiPageURL(0), nil)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -306,7 +306,7 @@ func getAnonSession(proxyURL string) (string, error) {
 			}
 			return resp, resp.Body, resp.Header.Values("Set-Cookie"), nil
 		}
-		r, err := fhttp.NewRequest("GET", "https://gemini.google.com/app", nil)
+		r, err := fhttp.NewRequest("GET", geminiPageURL(0), nil)
 		if err != nil {
 			return nil, nil, nil, err
 		}
