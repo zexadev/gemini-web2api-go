@@ -129,7 +129,7 @@ func dispatchMCP(req *rpcRequest) *rpcResponse {
 	case "tools/list":
 		return ok(map[string]interface{}{"tools": []interface{}{
 			webSearchToolDef(), generateImageToolDef(), generateMusicToolDef(),
-			createVideoTaskToolDef(), getVideoStatusToolDef()}})
+			transcribeAudioToolDef(), createVideoTaskToolDef(), getVideoStatusToolDef()}})
 
 	case "tools/call":
 		var p struct {
@@ -164,6 +164,12 @@ func dispatchMCP(req *rpcRequest) *rpcResponse {
 			result, err := mcpGenerateMedia(model, prompt, refs)
 			if err != nil {
 				return ok(toolTextError("生成失败: " + err.Error()))
+			}
+			return ok(result)
+		case "transcribe_audio":
+			result, err := mcpTranscribeAudio(p.Arguments)
+			if err != nil {
+				return ok(toolTextError("转写失败: " + err.Error()))
 			}
 			return ok(result)
 		case "create_video_task":
