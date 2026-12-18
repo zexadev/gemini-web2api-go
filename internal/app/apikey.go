@@ -105,27 +105,30 @@ func setAPIKey(k string) error {
 // Accepts: "Authorization: Bearer xxx" (OpenAI SDK default), "x-api-key: xxx",
 // and Google SDK 的两种写法："x-goog-api-key: xxx" 头或 "?key=xxx" 查询参数
 // （/v1beta 原生 Gemini 接口的客户端只会这么带，不认就一律 401）。
+func apiKeyOK(r *http.Request) bool {
+	key := getAPIKey()
+	if key == "" {
+		return true
+	}
+	got := ""
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+		got = strings.TrimSpace(h[7:])
+	}
+	if got == "" {
+		got = strings.TrimSpace(r.Header.Get("x-api-key"))
+	}
+	if got == "" {
+		got = strings.TrimSpace(r.Header.Get("x-goog-api-key"))
+	}
+	if got == "" {
+		got = strings.TrimSpace(r.URL.Query().Get("key"))
+	}
+	return got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(key)) == 1
+}
+
 func requireAPIKey(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		key := getAPIKey()
-		if key == "" {
-			next(w, r)
-			return
-		}
-		got := ""
-		if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
-			got = strings.TrimSpace(h[7:])
-		}
-		if got == "" {
-			got = strings.TrimSpace(r.Header.Get("x-api-key"))
-		}
-		if got == "" {
-			got = strings.TrimSpace(r.Header.Get("x-goog-api-key"))
-		}
-		if got == "" {
-			got = strings.TrimSpace(r.URL.Query().Get("key"))
-		}
-		if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(key)) != 1 {
+		if !apiKeyOK(r) {
 			writeJSON(w, 401, map[string]interface{}{
 				"error": map[string]string{
 					"message": "Invalid API key. Set Authorization: Bearer <key>, x-api-key or x-goog-api-key header.",
