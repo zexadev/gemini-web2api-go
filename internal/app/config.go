@@ -22,6 +22,7 @@ type Config struct {
 	DBPath         string `json:"db_path"`
 	AdminToken     string `json:"admin_token"`
 	AdminEnabled   bool   `json:"admin_enabled"`
+	AutoUpdate     bool   `json:"auto_update"`
 	RetentionDays  int    `json:"retention_days"`
 
 	// Per-IP rate limit (一个 slot = 直连/或一个代理),0 表示不限。
@@ -104,6 +105,7 @@ func defaultConfig() Config {
 		DBPath:         "./data/gemini.db",
 		AdminToken:     "",
 		AdminEnabled:   true,
+		AutoUpdate:     false,
 		RetentionDays:  30,
 		// 单出口实测 80-180 次不等（连接策略和出口质量决定），静态 IP 上 188。
 		// RPH 取下沿 80 保守留量；按低速率跑的部署可以调高很多 ——

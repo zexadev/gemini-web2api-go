@@ -34,6 +34,9 @@ func maskKey(k string) string {
 
 // Run 是进程入口，由根目录的 main.go 调用。
 func Run() {
+	if dispatchCommand(os.Args[1:]) {
+		return
+	}
 	port := flag.Int("port", 0, "listening port (default: 8083 or config.json)")
 	configPath := flag.String("config", "", "path to config.json")
 	cookieFile := flag.String("cookie-file", "", "path to cookie file")
@@ -42,6 +45,7 @@ func Run() {
 	dbPath := flag.String("db", "", "SQLite path (default: ./data/gemini.db)")
 	adminToken := flag.String("admin-token", "", "admin token (empty = no auth, only safe on 127.0.0.1)")
 	apiKey := flag.String("api-key", "", "API key for /v1/* (locked). Empty = use kv-table key (auto-gen on first boot, mutable from admin UI)")
+	autoUpdate := flag.Bool("auto-update", false, "periodically check and install updates (or set AUTO_UPDATE=1 / config auto_update)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -75,6 +79,7 @@ func Run() {
 	if envTok := os.Getenv("ADMIN_TOKEN"); envTok != "" && cfg.AdminToken == "" {
 		cfg.AdminToken = envTok
 	}
+	autoUpdateEnabled := cfg.AutoUpdate || *autoUpdate || os.Getenv("AUTO_UPDATE") == "1"
 
 	// boot DB and load proxy pool
 	getDB()
@@ -129,7 +134,7 @@ func Run() {
 	// 用同一把 API key 鉴权，客户端配 Authorization: Bearer <key> 连这个 URL。
 	mux.HandleFunc("/mcp", requireAPIKey(handleMCPHTTP))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/" {
+		if r.URL.Path == "/" || r.URL.Path == "/healthz" {
 			handleRoot(w, r)
 		} else {
 			writeJSON(w, 404, map[string]string{"error": "not found"})
@@ -217,6 +222,9 @@ func Run() {
 	fmt.Printf("  Retry:       %dx / %ds\n", rtCfg().RetryAttempts, rtCfg().RetryDelaySec)
 	fmt.Println()
 	warnEnvProxyIgnored()
+	if autoUpdateEnabled {
+		startAutoUpdater()
+	}
 
 	if err := server.Serve(ln); err != nil {
 		fmt.Fprintf(os.Stderr, "server error: %v\n", err)
