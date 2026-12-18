@@ -287,6 +287,13 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	messages, err = applyResponseFormat(req, messages)
+	if err != nil {
+		writeJSON(w, 400, map[string]interface{}{"error": map[string]string{
+			"message": err.Error(), "type": "invalid_request_error"}})
+		return
+	}
+
 	toolsRaw, _ := req["tools"].([]interface{})
 	var tools []map[string]interface{}
 	for _, t := range toolsRaw {

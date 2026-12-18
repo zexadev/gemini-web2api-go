@@ -42,8 +42,10 @@ type geminiAPIRequest struct {
 		} `json:"functionCallingConfig"`
 	} `json:"toolConfig"`
 	GenerationConfig struct {
-		CandidateCount int `json:"candidateCount"`
-		ThinkingConfig struct {
+		CandidateCount   int         `json:"candidateCount"`
+		ResponseMimeType string      `json:"responseMimeType"`
+		ResponseSchema   interface{} `json:"responseSchema"`
+		ThinkingConfig   struct {
 			IncludeThoughts bool   `json:"includeThoughts"`
 			ThinkingLevel   string `json:"thinkingLevel"`
 			ThinkingBudget  *int   `json:"thinkingBudget"`
@@ -348,7 +350,12 @@ func handleGeminiModels(w http.ResponseWriter, r *http.Request) {
 // 而不是 /v1beta。只接带冒号的动作：不带冒号的 GET /v1/models/{id} 是 OpenAI 的
 // 「查单个模型」形状，两边响应体不同，不混用，照旧 404。
 func handleV1GeminiAction(w http.ResponseWriter, r *http.Request) {
-	if !strings.Contains(strings.TrimPrefix(r.URL.Path, "/v1/models/"), ":") {
+	rest := strings.TrimPrefix(r.URL.Path, "/v1/models/")
+	if !strings.Contains(rest, ":") {
+		if r.Method == http.MethodGet {
+			handleModelByID(w, r, rest)
+			return
+		}
 		writeJSON(w, 404, map[string]string{"error": "not found"})
 		return
 	}
@@ -510,6 +517,9 @@ func prepareGemini(w http.ResponseWriter, r *http.Request, model string) (*gemin
 	}
 	tc := req.GenerationConfig.ThinkingConfig
 	modelCfg = withThinking(modelName, modelCfg, geminiThinking(tc.ThinkingLevel, tc.ThinkingBudget))
+	if strings.Contains(strings.ToLower(req.GenerationConfig.ResponseMimeType), "json") || req.GenerationConfig.ResponseSchema != nil {
+		messages = prependSystemInstruction(messages, jsonResponseInstruction(req.GenerationConfig.ResponseSchema))
+	}
 	check := map[string]interface{}{}
 	if n := req.GenerationConfig.CandidateCount; n > 1 {
 		check["n"] = float64(n)

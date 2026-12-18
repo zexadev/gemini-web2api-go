@@ -123,7 +123,7 @@ func buildPrompt(messages []map[string]interface{}, tools []map[string]interface
 		content := contentToString(msg["content"])
 
 		switch role {
-		case "system":
+		case "system", "developer":
 			parts = append(parts, "[System instruction]: "+content)
 		case "assistant":
 			if tcs, ok := msg["tool_calls"].([]interface{}); ok && len(tcs) > 0 {
