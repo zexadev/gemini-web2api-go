@@ -207,11 +207,41 @@ func modelDowngraded(mc ModelConfig, reported string) bool {
 	if reportedMediaTool(reported) != 0 {
 		return false
 	}
-	if got == want || strings.HasPrefix(got, want+" ") {
+	if modelNameMatches(got, want) {
 		return false
 	}
 	for _, alias := range mc.UpstreamAliases {
-		if name := foldModelName(alias); name != "" && (got == name || strings.HasPrefix(got, name+" ")) {
+		if modelNameMatches(got, foldModelName(alias)) {
+			return false
+		}
+	}
+	return true
+}
+
+// modelNameMatches 按整词前缀比较两个已折叠的显示名。
+//
+// 上游有时省掉代号前面的整数代际（#176：请求 4 Neon，思考档回报 "Neon High"、
+// 普通档回报 "Neon"），所以 want 以纯整数词开头时，去掉这个词再比一次。
+// 只去整数："3.1 Pro" 这种带小数点的版本号不放宽，否则 "Pro" 会过宽。
+func modelNameMatches(got, want string) bool {
+	if want == "" {
+		return false
+	}
+	if got == want || strings.HasPrefix(got, want+" ") {
+		return true
+	}
+	if gen, rest, ok := strings.Cut(want, " "); ok && rest != "" && isAllDigits(gen) {
+		return got == rest || strings.HasPrefix(got, rest+" ")
+	}
+	return false
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
 			return false
 		}
 	}
