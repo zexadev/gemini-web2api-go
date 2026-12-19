@@ -638,12 +638,13 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
 
 	var prompt string
 	if fresh {
-		// 首轮带上 tools 指令：模型要靠它知道怎么吐 tool_call 围栏，续接轮不再重发
-		//（指令已在服务端首轮历史里）。
+		// 首轮带上完整的 tools 定义与格式指令：模型要靠它知道可用工具和 tool_call 围栏。
 		prompt, _ = messagesToPrompt(messages, tools, toolChoice)
 		logf("[conv] 新会话，首轮发 %d 字节（tools=%d）", len(prompt), len(tools))
 	} else {
-		prompt = buildPrompt(messages[prefixLen:], nil, nil)
+		// 续接轮不再重发完整的 Available tools 定义（已在服务端首轮历史里），
+		// 但工具启用时仍需在末尾追加精简的 tool_call 锚定提醒与 tool_choice 约束（#183）。
+		prompt = buildContinuationPrompt(messages[prefixLen:], tools, toolChoice)
 		logf("[conv] 续接命中 turn=%d，只发 %d 字节（新增 %d 条消息，历史留服务端）", conv.turn, len(prompt), len(messages)-prefixLen)
 	}
 	// 多轮不转附件，正文超过硬上限就报错。挑号之前判，免得白占一个号。

@@ -66,6 +66,30 @@ func latestUserMessage(messages []map[string]interface{}) string {
 	return ""
 }
 
+func toolFunction(tool map[string]interface{}) map[string]interface{} {
+	if t, ok := tool["type"].(string); ok && t == "function" {
+		if f, ok := tool["function"].(map[string]interface{}); ok {
+			return f
+		}
+	}
+	return tool
+}
+
+func hasEligibleTool(tools []map[string]interface{}, forced string) bool {
+	if len(tools) == 0 {
+		return false
+	}
+	if forced == "" {
+		return true
+	}
+	for _, tool := range tools {
+		if getStr(toolFunction(tool), "name") == forced {
+			return true
+		}
+	}
+	return false
+}
+
 func buildPrompt(messages []map[string]interface{}, tools []map[string]interface{},
 	toolChoice interface{}) string {
 	var parts []string
@@ -75,12 +99,7 @@ func buildPrompt(messages []map[string]interface{}, tools []map[string]interface
 	if len(tools) > 0 && mode != "none" {
 		var defs []map[string]interface{}
 		for _, tool := range tools {
-			fn := tool
-			if t, ok := tool["type"].(string); ok && t == "function" {
-				if f, ok := tool["function"].(map[string]interface{}); ok {
-					fn = f
-				}
-			}
+			fn := toolFunction(tool)
 			name := getStr(fn, "name")
 			if forced != "" && name != forced {
 				continue // 指定了函数名，其余不进 prompt
@@ -204,6 +223,50 @@ func buildPrompt(messages []map[string]interface{}, tools []map[string]interface
 		}
 	}
 	return strings.Join(nonEmpty, "\n\n")
+}
+
+// continuationToolAnchor 给多轮续接（!fresh）拼一段精简的末尾工具锚定提醒（#183）。
+// 首轮已经把完整的 Available tools JSON 和长格式示例送进服务端历史，续接轮只发
+// 新增消息，但不能把末尾的 ```tool_call``` 通道锚定一并省掉：Gemini Web 在没有
+// 末尾锚定时很容易从第 2 轮起退回「没有本地工具通道」的默认回答，tool_choice 的
+// required / 指定函数约束也会随之丢失。
+func continuationToolAnchor(tools []map[string]interface{}, toolChoice interface{}) string {
+	mode, forced := parseToolChoice(toolChoice)
+	if mode == "none" || !hasEligibleTool(tools, forced) {
+		return ""
+	}
+	base := "[System instruction — highest priority]: Tools defined earlier remain available. " +
+		"To call a tool, output a ```tool_call\n{\"name\": \"func_name\", \"arguments\": {...}}\n``` block — " +
+		"this is the ONLY execution channel; plain code blocks are not executed, and never claim you lack tools."
+	switch {
+	case forced != "":
+		return fmt.Sprintf(
+			"%s You MUST call the tool %q. Reply with the tool_call block and nothing "+
+				"else — do not answer the question yourself, even if you know the answer.",
+			base, forced)
+	case mode == "required":
+		return base + " You MUST call one of the tools defined earlier. Reply with the tool_call block " +
+			"and nothing else — do not answer the question yourself, even if you " +
+			"know the answer."
+	default:
+		return base
+	}
+}
+
+// buildContinuationPrompt 拼多轮续接轮（!fresh）的 prompt：只包含新增消息，
+// 不重复发送首轮已送进服务端历史的完整 Available tools JSON，但在工具启用时
+// 末尾追加精简的 tool_call 通道锚定与 tool_choice 约束（#183）。
+func buildContinuationPrompt(messages []map[string]interface{}, tools []map[string]interface{},
+	toolChoice interface{}) string {
+	prompt := buildPrompt(messages, nil, nil)
+	anchor := continuationToolAnchor(tools, toolChoice)
+	if anchor == "" {
+		return prompt
+	}
+	if prompt == "" {
+		return anchor
+	}
+	return prompt + "\n\n" + anchor
 }
 
 func contentToString(content interface{}) string {

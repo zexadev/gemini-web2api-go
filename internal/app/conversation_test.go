@@ -582,3 +582,181 @@ func TestCallGeminiConvRetriesUnparseableToolCallOnceThenFails(t *testing.T) {
 		t.Fatalf("expected exactly 1 retry (2 total turns), got %d", callsCount)
 	}
 }
+
+func TestBuildContinuationPromptToolAnchor(t *testing.T) {
+	tools := conversationTestTools()
+	msgs := []map[string]interface{}{{"role": "user", "content": "follow-up-question"}}
+	plain := buildPrompt(msgs, nil, nil)
+	forced := map[string]interface{}{"type": "function", "function": map[string]interface{}{"name": "read_file"}}
+	unmatched := map[string]interface{}{"type": "function", "function": map[string]interface{}{"name": "missing_tool"}}
+
+	for _, tc := range []struct {
+		name   string
+		tools  []map[string]interface{}
+		choice interface{}
+	}{
+		{"auto", tools, "auto"},
+		{"nil_choice", tools, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := buildContinuationPrompt(msgs, tc.tools, tc.choice)
+			for _, want := range []string{"follow-up-question", "```tool_call", "ONLY execution channel", "never claim you lack tools"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("continuation prompt missing %q: %s", want, got)
+				}
+			}
+			for _, forbid := range []string{"Available tools", "read_file", "parameters", "MUST call", "run_command"} {
+				if strings.Contains(got, forbid) {
+					t.Errorf("continuation prompt must omit %q: %s", forbid, got)
+				}
+			}
+			if !strings.HasPrefix(got, plain+"\n\n") {
+				t.Errorf("anchor must be appended after message content: %q", got)
+			}
+		})
+	}
+
+	t.Run("required", func(t *testing.T) {
+		got := buildContinuationPrompt(msgs, tools, "required")
+		for _, want := range []string{"follow-up-question", "```tool_call", "ONLY execution channel", "never claim you lack tools", "MUST call one of the tools"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("required continuation prompt missing %q: %s", want, got)
+			}
+		}
+		for _, forbid := range []string{"Available tools", "read_file", "parameters"} {
+			if strings.Contains(got, forbid) {
+				t.Errorf("required continuation prompt must omit %q: %s", forbid, got)
+			}
+		}
+	})
+
+	t.Run("forced", func(t *testing.T) {
+		got := buildContinuationPrompt(msgs, tools, forced)
+		for _, want := range []string{"follow-up-question", "```tool_call", "ONLY execution channel", "never claim you lack tools", `MUST call the tool "read_file"`} {
+			if !strings.Contains(got, want) {
+				t.Errorf("forced continuation prompt missing %q: %s", want, got)
+			}
+		}
+		for _, forbid := range []string{"Available tools", "parameters"} {
+			if strings.Contains(got, forbid) {
+				t.Errorf("forced continuation prompt must omit %q: %s", forbid, got)
+			}
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		tools  []map[string]interface{}
+		choice interface{}
+	}{
+		{"none", tools, "none"},
+		{"no_tools_required", nil, "required"},
+		{"unmatched_forced", tools, unmatched},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := buildContinuationPrompt(msgs, tc.tools, tc.choice); got != plain {
+				t.Errorf("expected no tool anchor (%q), got %q", plain, got)
+			}
+		})
+	}
+}
+
+func TestCallGeminiConvContinuationToolAnchor(t *testing.T) {
+	mc := Models["gemini-3.5-flash-lite"]
+	forced := map[string]interface{}{"type": "function", "function": map[string]interface{}{"name": "read_file"}}
+
+	for _, tc := range []struct {
+		name        string
+		tools       []map[string]interface{}
+		choice      interface{}
+		wantAnchor  bool
+		wantExtra   string
+		forbidExtra []string
+	}{
+		{
+			name:        "auto",
+			tools:       conversationTestTools(),
+			choice:      "auto",
+			wantAnchor:  true,
+			forbidExtra: []string{"Available tools", "run_command", "MUST call"},
+		},
+		{
+			name:        "required",
+			tools:       conversationTestTools(),
+			choice:      "required",
+			wantAnchor:  true,
+			wantExtra:   "MUST call one of the tools",
+			forbidExtra: []string{"Available tools", "run_command"},
+		},
+		{
+			name:        "forced",
+			tools:       conversationTestTools(),
+			choice:      forced,
+			wantAnchor:  true,
+			wantExtra:   `MUST call the tool "read_file"`,
+			forbidExtra: []string{"Available tools", "run_command"},
+		},
+		{
+			name:        "none",
+			tools:       conversationTestTools(),
+			choice:      "none",
+			wantAnchor:  false,
+			forbidExtra: []string{"Available tools", "```tool_call", "ONLY execution channel", "never claim you lack tools"},
+		},
+		{
+			name:        "no_tools",
+			tools:       nil,
+			choice:      nil,
+			wantAnchor:  false,
+			forbidExtra: []string{"Available tools", "```tool_call", "ONLY execution channel", "never claim you lack tools"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetConversationTestState(t)
+			first := []map[string]interface{}{{"role": "system", "content": "stable-system"}, {"role": "user", "content": "first-question"}}
+			var prompts []string
+			var turns []int
+			stubConversationTestTurn(t, func(prompt string, _ ModelConfig, st *convState) (*StreamResult, error) {
+				prompts = append(prompts, prompt)
+				turns = append(turns, st.turn)
+				st.cid = "conv-anchor-" + tc.name
+				st.turn++
+				return &StreamResult{Raw: conversationTestRaw(t, "first-answer")}, nil
+			})
+			if _, _, _, err := callGeminiConv(first, mc, tc.tools, tc.choice, nil, nil, conversationOptions{requestScope: "anchor-" + tc.name}); err != nil {
+				t.Fatalf("turn 1 failed: %v", err)
+			}
+			next := append(append([]map[string]interface{}{}, first...),
+				map[string]interface{}{"role": "assistant", "content": "first-answer"},
+				map[string]interface{}{"role": "user", "content": "second-question"},
+			)
+			if _, _, _, err := callGeminiConv(next, mc, tc.tools, tc.choice, nil, nil, conversationOptions{requestScope: "anchor-" + tc.name}); err != nil {
+				t.Fatalf("turn 2 failed: %v", err)
+			}
+			if len(turns) != 2 || turns[0] != 0 || turns[1] != 1 {
+				t.Fatalf("expected continuation hit [0 1], got %v", turns)
+			}
+			if wantFresh := buildPrompt(first, tc.tools, tc.choice); prompts[0] != wantFresh {
+				t.Fatalf("fresh turn prompt changed:\ngot:  %q\nwant: %q", prompts[0], wantFresh)
+			}
+			if !strings.Contains(prompts[1], "second-question") {
+				t.Errorf("continuation dropped new message: %s", prompts[1])
+			}
+			if tc.wantAnchor {
+				for _, want := range []string{"```tool_call", "ONLY execution channel", "never claim you lack tools"} {
+					if !strings.Contains(prompts[1], want) {
+						t.Errorf("continuation missing anchor %q: %s", want, prompts[1])
+					}
+				}
+				if tc.wantExtra != "" && !strings.Contains(prompts[1], tc.wantExtra) {
+					t.Errorf("continuation missing constraint %q: %s", tc.wantExtra, prompts[1])
+				}
+			}
+			for _, forbid := range tc.forbidExtra {
+				if strings.Contains(prompts[1], forbid) {
+					t.Errorf("continuation must omit %q: %s", forbid, prompts[1])
+				}
+			}
+		})
+	}
+}
