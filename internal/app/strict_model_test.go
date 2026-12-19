@@ -177,6 +177,9 @@ func TestModelDowngraded(t *testing.T) {
 		{"gemini-4-neon", "Helium", true},
 		{"gemini-4-neon", "Hydrogen", true},
 		{"gemini-4-hydrogen", "Neon High", true},
+		{"gemini-4-hydrogen", "Helium", false},
+		{"gemini-4-hydrogen-thinking", "Helium High", false},
+		{"gemini-3.6-flash", "Helium", false},
 		{"gemini-4-carbon", "Neon", true},
 		// 带小数点的版本号不放宽："Pro" / "Flash" 不能当成 3.1 Pro / 3.6 Flash
 		{"gemini-3.1-pro", "Pro", true},
