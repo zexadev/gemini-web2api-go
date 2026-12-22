@@ -400,6 +400,15 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 	if conv.turn == 0 {
 		conv.proxyID = p.ID
 		conv.proxyURL = proxyURL
+		// 登录号首次用到哪个出口就绑定下来，跟单轮路径 streamGenerateOnce 一致。
+		// 不绑的话 multi_turn 下账号的 proxy_id 一直是 0，保活 rotateAccount 只认
+		// 账号绑定的出口，会回落到直连 accounts.google.com（直连不通的环境里
+		// RotateCookies 全 EOF，1PSIDTS 不刷新，号约半小时就掉登录，见 #189）。
+		if conv.isLogin && conv.accountID > 0 && p.ID > 0 {
+			if a := accountByID(conv.accountID); a != nil && (a.ProxyID == 0 || !proxyUsableByID(a.ProxyID)) {
+				bindAccountProxy(conv.accountID, p.ID)
+			}
+		}
 		// 匿名首轮：没有登录 cookie，就地拿一份 session cookie 当会话载体。
 		if conv.cookie == "" && !conv.isLogin {
 			c, err := getAnonSession(proxyURL)

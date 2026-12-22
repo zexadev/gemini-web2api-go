@@ -582,3 +582,42 @@ func TestCallGeminiConvRetriesUnparseableToolCallOnceThenFails(t *testing.T) {
 		t.Fatalf("expected exactly 1 retry (2 total turns), got %d", callsCount)
 	}
 }
+
+// #189：multi_turn 路径（callGeminiConv → streamGenerateConv）首轮拿到出口后要把账号绑定下来。
+// 以前只有单轮路径 streamGenerateOnce 调 bindAccountProxy，multi_turn 下账号 proxy_id 一直是 0，
+// 保活 rotateAccount 只认账号绑定的出口，会回落到直连 accounts.google.com（直连不通的环境里
+// RotateCookies 全 EOF，1PSIDTS 不刷新，号约半小时就掉登录）。
+func TestStreamGenerateConvBindsAccountProxyOnFirstTurn(t *testing.T) {
+	resetConversationTestState(t)
+	ids := withDeadProxies(t, false, 1)
+	id := addTestAccount(t, "convBind")
+
+	oldFetch := fetchAppTokensFn
+	fetchAppTokensFn = func(string, int, string) (xsrfEntry, error) {
+		return xsrfEntry{}, errors.New("no SNlM0e in page (cookie expired or not signed in)")
+	}
+	var rotateProxyURL string
+	oldRotate := rotateTransport
+	rotateTransport = func(_, _ string, _ map[string]string, _ []byte, proxyURL string) (int, []string, []byte, error) {
+		rotateProxyURL = proxyURL
+		return 0, nil, nil, errors.New("stub rotate")
+	}
+	acct := accountByID(id)
+	t.Cleanup(func() {
+		fetchAppTokensFn = oldFetch
+		rotateTransport = oldRotate
+		invalidateXSRF(acct.Cookie)
+	})
+
+	conv := &convState{cookie: acct.Cookie, sapisid: extractSAPISID(acct.Cookie), isLogin: true, accountID: id}
+	if _, err := streamGenerateConv("hi", Models["gemini-3.6-flash"], conv, nil, nil); err == nil {
+		t.Fatal("取不到 XSRF 应返回错误")
+	}
+	if got := accountByID(id).ProxyID; got != ids[0] {
+		t.Fatalf("首轮应把账号 #%d 绑到实际使用的出口 #%d，实际 proxy_id=%d", id, ids[0], got)
+	}
+	// 取 XSRF 失败后的 rotateAccount 自救也应走绑定的出口，而不是直连。
+	if want := proxyURLByID(ids[0]); rotateProxyURL != want {
+		t.Fatalf("保活自救应走绑定的出口 %q，实际 %q", want, rotateProxyURL)
+	}
+}
