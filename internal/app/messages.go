@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -287,6 +288,17 @@ const (
 	toolFenceClose = "```"
 )
 
+var (
+	toolFenceOpenBytes  = []byte(toolFenceOpen)
+	toolFenceCloseBytes = []byte(toolFenceClose)
+	citeStartBytes      = []byte("[cite_start]")
+	citeEndBytes        = []byte("[cite_end]")
+	citePrefixBytes     = []byte("[cite:")
+	jsonTrueBytes       = []byte("true")
+	jsonFalseBytes      = []byte("false")
+	jsonNullBytes       = []byte("null")
+)
+
 // toolFenceGate 让带 tools 的请求也能真流式。
 //
 // 问题：上游没有协议层的工具调用，我们让模型吐 ```tool_call``` 围栏，而围栏要
@@ -301,14 +313,32 @@ const (
 // Sent() 是**实际发给客户端**的文本，跟 deltaTracker 的 emitted 不是一回事
 // （后者含围栏原文）。收尾补发尾巴时必须拿这个比，否则前缀对不上，尾巴会丢。
 type toolFenceGate struct {
-	emit    func(string)
-	buf     string // 还没判定完的尾巴
-	sent    strings.Builder
-	inFence bool
+	emit         func(string)
+	buf          []byte // 还没判定完的尾巴
+	sent         strings.Builder
+	inFence      bool
+	strictFailed bool            // 严格 JSON 解码已确认非 EOF 错误（含脏字符），无需重跑
+	strictOdd    bool            // 严格 JSON 解码已匹配到奇数个 ``` 的前缀，等 final 兜底
+	closeChecked int             // buf 中已确认不存在新 ``` 的起始偏移
+	scanner      toolJSONScanner // 围栏内增量修复扫描器
 }
 
 func newToolFenceGate(emit func(string)) *toolFenceGate {
 	return &toolFenceGate{emit: emit}
+}
+
+func (g *toolFenceGate) resetFence() {
+	g.inFence = true
+	g.strictFailed = false
+	g.strictOdd = false
+	g.closeChecked = 0
+	g.scanner.reset(true, true)
+}
+
+func (g *toolFenceGate) advanceCloseChecked() {
+	if n := len(g.buf) - len(toolFenceClose) + 1; n > g.closeChecked {
+		g.closeChecked = n
+	}
 }
 
 // Sent 返回到目前为止实际发给客户端的全部文本。
@@ -329,28 +359,80 @@ func (g *toolFenceGate) send(s string) {
 
 // Push 吃进一段增量文本，把确定不在围栏里的部分立刻发出去。
 func (g *toolFenceGate) Push(delta string) {
-	g.buf += delta
+	if delta == "" {
+		return
+	}
+	g.buf = append(g.buf, delta...)
 	for {
 		if g.inFence {
-			_, next, ok := toolFenceEnd(g.buf, false)
+			next, ok := g.tryCloseFence()
 			if !ok {
 				return // 围栏还没闭合，整段扣住
 			}
-			g.buf = g.buf[next:]
+			rem := copy(g.buf, g.buf[next:])
+			g.buf = g.buf[:rem]
 			g.inFence = false
 			continue
 		}
-		if i := strings.Index(g.buf, toolFenceOpen); i >= 0 {
-			g.send(g.buf[:i])
-			g.buf = g.buf[i+len(toolFenceOpen):]
-			g.inFence = true
+		if i := bytes.Index(g.buf, toolFenceOpenBytes); i >= 0 {
+			g.send(string(g.buf[:i]))
+			rem := copy(g.buf, g.buf[i+len(toolFenceOpen):])
+			g.buf = g.buf[:rem]
+			g.resetFence()
 			continue
 		}
-		keep := partialPrefixLen(g.buf, toolFenceOpen)
-		g.send(g.buf[:len(g.buf)-keep])
-		g.buf = g.buf[len(g.buf)-keep:]
+		keep := partialPrefixLen(string(g.buf), toolFenceOpen)
+		g.send(string(g.buf[:len(g.buf)-keep]))
+		rem := copy(g.buf, g.buf[len(g.buf)-keep:])
+		g.buf = g.buf[:rem]
 		return
 	}
+}
+
+func (g *toolFenceGate) tryCloseFence() (int, bool) {
+	if bytes.Index(g.buf[g.closeChecked:], toolFenceCloseBytes) < 0 {
+		g.advanceCloseChecked()
+		return 0, false
+	}
+	if !g.strictFailed && !g.strictOdd {
+		dec := json.NewDecoder(bytes.NewReader(g.buf))
+		var v json.RawMessage
+		err := dec.Decode(&v)
+		switch {
+		case err == nil:
+			off := int(dec.InputOffset())
+			rest := bytes.TrimLeft(g.buf[off:], " \t\r\n")
+			cand := -1
+			switch {
+			case bytes.HasPrefix(rest, toolFenceCloseBytes):
+				cand = len(g.buf) - len(rest)
+			case bytes.HasPrefix(toolFenceCloseBytes, rest):
+				g.advanceCloseChecked()
+				return 0, false
+			default:
+				if j := bytes.Index(g.buf[off:], toolFenceCloseBytes); j >= 0 {
+					cand = off + j
+				} else {
+					g.advanceCloseChecked()
+					return 0, false
+				}
+			}
+			if bytes.Count(g.buf[:cand], toolFenceCloseBytes)%2 == 0 {
+				return cand + len(toolFenceClose), true
+			}
+			g.strictOdd = true
+		case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+			g.advanceCloseChecked()
+			return 0, false
+		default:
+			g.strictFailed = true
+		}
+	}
+	if at, status := g.scanner.findEnd(g.buf, false); status == scanFound {
+		return at + len(toolFenceClose), true
+	}
+	g.advanceCloseChecked()
+	return 0, false
 }
 
 // partialPrefixLen 返回 s 的末尾有多少字节是 marker 的前缀（不含完整匹配）。
@@ -387,6 +469,7 @@ func partialPrefixLen(s, marker string) int {
 // 都没有（没闭合）：返回 body=next=len(s)，整段算围栏吞掉，由调用方当坏围栏处理，
 // 不把半截 JSON 当正文返回。
 func toolFenceEnd(s string, final bool) (body, next int, ok bool) {
+	fallback := -1
 	dec := json.NewDecoder(strings.NewReader(s))
 	var v json.RawMessage
 	err := dec.Decode(&v)
@@ -394,36 +477,42 @@ func toolFenceEnd(s string, final bool) (body, next int, ok bool) {
 	case err == nil:
 		off := int(dec.InputOffset())
 		rest := strings.TrimLeft(s[off:], " \t\r\n")
-		if strings.HasPrefix(rest, toolFenceClose) {
-			body = len(s) - len(rest)
-			return body, body + len(toolFenceClose), true
-		}
-		if !final && strings.HasPrefix(toolFenceClose, rest) {
+		cand := -1
+		switch {
+		case strings.HasPrefix(rest, toolFenceClose):
+			cand = len(s) - len(rest)
+		case !final && strings.HasPrefix(toolFenceClose, rest):
 			return 0, 0, false
+		default:
+			if j := strings.Index(s[off:], toolFenceClose); j >= 0 {
+				cand = off + j
+			} else if !final {
+				return 0, 0, false
+			} else {
+				return len(s), len(s), true
+			}
 		}
-		if j := strings.Index(s[off:], toolFenceClose); j >= 0 {
-			return off + j, off + j + len(toolFenceClose), true
+		// 严格解析出的前缀里若含奇数个 ```，cand 很可能是内层 markdown 代码块的闭合标记；
+		// 流式先扣住等后续帧，final 时先尝试更靠后的偶数围栏，都失败才回退到这个合法严格匹配。
+		if strings.Count(s[:cand], toolFenceClose)%2 == 0 {
+			return cand, cand + len(toolFenceClose), true
 		}
-		if !final {
-			return 0, 0, false
-		}
-		return len(s), len(s), true
+		fallback = cand
 	case !final && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)):
 		return 0, 0, false
 	}
-	for from := 0; ; {
-		j := strings.Index(s[from:], toolFenceClose)
-		if j < 0 {
-			break
-		}
-		at := from + j
-		if raw, _ := decodeToolCallBody(strings.TrimSpace(s[:at])); raw != nil {
-			return at, at + len(toolFenceClose), true
-		}
-		from = at + len(toolFenceClose)
+	// 修复扫描需看到完整 s，避免参数字符串里的字面 ```tool_call 截断外层 JSON。
+	if at, found := findRepairedToolFenceEnd(s, true); found {
+		return at, at + len(toolFenceClose), true
 	}
 	if !final {
 		return 0, 0, false
+	}
+	if fallback >= 0 {
+		return fallback, fallback + len(toolFenceClose), true
+	}
+	if at, found := findRepairedToolFenceEnd(s, false); found {
+		return at, at + len(toolFenceClose), true
 	}
 	// 怎么切都解析不了：取下一个开围栏之前的最后一个 ```。单纯写坏的围栏只有一个 ```，
 	// 后面的正文照常保留；参数里带代码块又写坏的，最后一个才是真闭合，不漏半截 JSON。
@@ -435,6 +524,25 @@ func toolFenceEnd(s string, final bool) (body, next int, ok bool) {
 		return j, j + len(toolFenceClose), true
 	}
 	return len(s), len(s), true
+}
+
+func nextFencePos(s []byte, from int) int {
+	if from < 0 || from >= len(s) {
+		return -1
+	}
+	if j := bytes.Index(s[from:], toolFenceCloseBytes); j >= 0 {
+		return from + j
+	}
+	return -1
+}
+
+// findRepairedToolFenceEnd 在单次 O(N) 扫描中按 toolJSONScanner 状态机定位根 JSON
+// 对象的闭合点，并匹配其后的 ``` 闭合围栏；decodeToolCallBody 最多调用一次。
+func findRepairedToolFenceEnd(s string, requireEvenFence bool) (int, bool) {
+	var sc toolJSONScanner
+	sc.reset(true, requireEvenFence)
+	at, status := sc.findEnd([]byte(s), true)
+	return at, status == scanFound
 }
 
 // parseToolCalls extracts ```tool_call``` blocks. Returns clean text + tool_calls.
@@ -533,72 +641,647 @@ func jsonErrDetail(err error) string {
 // 工具调用 JSON 的外面就让整个围栏解析失败（#121）。
 var citeMarkerRe = regexp.MustCompile(`^\[cite(?:_start|_end|:[^\]\n]*)\]`)
 
+type jsonContainer struct {
+	kind           byte // 容器类型：'{' 或 '['
+	expectKey      bool // 在 '{' 内是否正在等待键名
+	arrayEnd       int  // 缓存 '[' 对应的闭合 ']' 位置；0 未查，-1 未找到
+	arrayEndQuotes int  // s[:arrayEnd] 内未转义 '"' 的总数
+}
+
+type scanStatus int
+
+const (
+	scanNotFound scanStatus = iota
+	scanFound
+	scanNeedMore
+)
+
+// toolJSONScanner 统一修复（repairToolJSON）与闭合围栏定位（findRepairedToolFenceEnd /
+// toolFenceGate 流式增量扫描）的 JSON 状态机，避免两处实现漂移。
+type toolJSONScanner struct {
+	pos              int
+	stack            []jsonContainer
+	inStr            bool
+	inKey            bool
+	interiorQuotes   int
+	unescapedQuotes  int
+	started          bool
+	done             bool
+	checkFence       bool
+	requireEvenFence bool
+	fenceCount       int
+	nextFence        int
+	fenceScanned     int
+}
+
+func (sc *toolJSONScanner) reset(checkFence, requireEvenFence bool) {
+	sc.pos = 0
+	sc.stack = sc.stack[:0]
+	sc.inStr = false
+	sc.inKey = false
+	sc.interiorQuotes = 0
+	sc.unescapedQuotes = 0
+	sc.started = false
+	sc.done = false
+	sc.checkFence = checkFence
+	sc.requireEvenFence = requireEvenFence
+	sc.fenceCount = 0
+	sc.nextFence = -1
+	sc.fenceScanned = 0
+}
+
+func (sc *toolJSONScanner) advanceFences(s []byte, upTo int) {
+	if !sc.checkFence {
+		return
+	}
+	if sc.nextFence < 0 {
+		sc.nextFence = nextFencePos(s, sc.fenceScanned)
+		sc.fenceScanned = max(0, len(s)-len(toolFenceClose)+1)
+	}
+	for sc.nextFence >= 0 && sc.nextFence < upTo {
+		sc.fenceCount++
+		after := sc.nextFence + len(toolFenceClose)
+		sc.fenceScanned = after
+		sc.nextFence = nextFencePos(s, after)
+		if sc.nextFence < 0 {
+			sc.fenceScanned = max(after, len(s)-len(toolFenceClose)+1)
+		}
+	}
+}
+
+func (sc *toolJSONScanner) countFencesAt(s []byte, upTo int) int {
+	cnt := sc.fenceCount
+	nf := sc.nextFence
+	if nf < 0 {
+		nf = nextFencePos(s, sc.fenceScanned)
+	}
+	for nf >= 0 && nf < upTo {
+		cnt++
+		nf = nextFencePos(s, nf+len(toolFenceClose))
+	}
+	return cnt
+}
+
+func (sc *toolJSONScanner) findEnd(s []byte, final bool) (int, scanStatus) {
+	if sc.done {
+		return 0, scanNotFound
+	}
+	at, status := sc.scan(s, nil, final)
+	return at, status
+}
+
 // repairToolJSON 修模型写工具调用 JSON 时的几种常见错，只在严格解析失败后调用：
 //   - 字符串外面的引用标记删掉；字符串里面的不动（那是参数内容，严格解析本来就能过）
 //   - 字符串里的裸换行 / 制表符等控制字符转义
 //   - 字符串里的 \' 改成 '（JSON 没有这个转义，是照 JS / shell 习惯写的）
 //   - 其余不合法的转义（\$、\x、不够 4 位十六进制的 \u）把反斜杠保留成字面值
+//   - 字符串里未转义的双引号按容器栈和结构前瞻判定：不是合法收尾引号时补成 \"
 func repairToolJSON(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) + 16)
-	inStr := false
-	for i := 0; i < len(s); i++ {
+	var sc toolJSONScanner
+	sc.reset(false, false)
+	sc.scan([]byte(s), &b, true)
+	return b.String()
+}
+
+func (sc *toolJSONScanner) scan(s []byte, b *strings.Builder, final bool) (int, scanStatus) {
+	var rootEndOK func(int) bool
+	if sc.checkFence {
+		rootEndOK = func(k int) bool {
+			if !bytes.HasPrefix(s[k:], toolFenceCloseBytes) {
+				return false
+			}
+			if !sc.requireEvenFence {
+				return true
+			}
+			return sc.countFencesAt(s, k)%2 == 0
+		}
+	}
+	for i := sc.pos; i < len(s); i++ {
 		c := s[i]
-		if !inStr {
-			if c == '[' {
-				if m := citeMarkerRe.FindString(s[i:]); m != "" {
+		if !sc.inStr {
+			switch c {
+			case '[':
+				if !final && partialCitePrefix(s, i) {
+					sc.pos = i
+					return 0, scanNeedMore
+				}
+				if m := citeMarkerRe.Find(s[i:]); len(m) > 0 {
 					i += len(m) - 1
 					continue
 				}
+				sc.started = true
+				sc.stack = append(sc.stack, jsonContainer{kind: '['})
+			case '{':
+				sc.started = true
+				sc.stack = append(sc.stack, jsonContainer{kind: '{', expectKey: true})
+			case '}':
+				if len(sc.stack) > 0 && sc.stack[len(sc.stack)-1].kind == '{' {
+					if sc.checkFence && sc.started && len(sc.stack) == 1 {
+						k := skipWSAndCite(s, i+1)
+						if !final && (k >= len(s) || bytes.HasPrefix(toolFenceCloseBytes, s[k:]) || (s[k] == '[' && partialCitePrefix(s, k))) {
+							sc.pos = i
+							return 0, scanNeedMore
+						}
+						sc.stack = sc.stack[:len(sc.stack)-1]
+						sc.advanceFences(s, k)
+						if bytes.HasPrefix(s[k:], toolFenceCloseBytes) && (!sc.requireEvenFence || sc.fenceCount%2 == 0) {
+							if raw, _ := decodeToolCallBody(string(bytes.TrimSpace(s[:k]))); raw != nil {
+								sc.pos = k
+								sc.done = true
+								return k, scanFound
+							}
+						}
+						sc.pos = i + 1
+						sc.done = true
+						return 0, scanNotFound
+					}
+					sc.stack = sc.stack[:len(sc.stack)-1]
+				}
+			case ']':
+				if len(sc.stack) > 0 && sc.stack[len(sc.stack)-1].kind == '[' {
+					sc.stack = sc.stack[:len(sc.stack)-1]
+					if sc.checkFence && sc.started && len(sc.stack) == 0 {
+						sc.pos = i + 1
+						sc.done = true
+						return 0, scanNotFound
+					}
+				}
+			case ':':
+				if len(sc.stack) > 0 && sc.stack[len(sc.stack)-1].kind == '{' {
+					sc.stack[len(sc.stack)-1].expectKey = false
+				}
+			case ',':
+				if len(sc.stack) > 0 && sc.stack[len(sc.stack)-1].kind == '{' {
+					sc.stack[len(sc.stack)-1].expectKey = true
+				}
+			case '"':
+				sc.unescapedQuotes++
+				sc.inStr = true
+				sc.inKey = len(sc.stack) > 0 && sc.stack[len(sc.stack)-1].kind == '{' && sc.stack[len(sc.stack)-1].expectKey
+				sc.interiorQuotes = 0
 			}
-			if c == '"' {
-				inStr = true
+			if b != nil {
+				b.WriteByte(c)
 			}
-			b.WriteByte(c)
 			continue
 		}
 		switch {
 		case c == '"':
-			inStr = false
-			b.WriteByte(c)
+			if !final && quoteLookaheadNeedMore(s, i, sc.stack, sc.inKey) {
+				sc.pos = i
+				return 0, scanNeedMore
+			}
+			sc.advanceFences(s, i)
+			sc.unescapedQuotes++
+			if isStringCloseQuote(s, i, sc.stack, sc.inKey, sc.interiorQuotes, sc.unescapedQuotes, rootEndOK, final) {
+				sc.inStr = false
+				sc.inKey = false
+				sc.interiorQuotes = 0
+				if b != nil {
+					b.WriteByte(c)
+				}
+			} else {
+				sc.interiorQuotes++
+				if b != nil {
+					b.WriteString(`\"`)
+				}
+			}
 		case c == '\\':
+			if !final && (i+1 >= len(s) || (s[i+1] == 'u' && i+6 > len(s))) {
+				sc.pos = i
+				return 0, scanNeedMore
+			}
 			var n byte
 			if i+1 < len(s) {
 				n = s[i+1]
 			}
 			switch {
 			case n != 0 && strings.IndexByte(`"\/bfnrt`, n) >= 0:
-				b.WriteByte(c)
-				b.WriteByte(n)
+				if b != nil {
+					b.WriteByte(c)
+					b.WriteByte(n)
+				}
 				i++
 			case n == 'u' && i+6 <= len(s) && isHex4(s[i+2:i+6]):
-				b.WriteString(s[i : i+6])
+				if b != nil {
+					b.Write(s[i : i+6])
+				}
 				i += 5
 			case n == '\'':
-				b.WriteByte('\'')
+				if b != nil {
+					b.WriteByte('\'')
+				}
 				i++
 			default:
-				b.WriteString(`\\`)
+				if b != nil {
+					b.WriteString(`\\`)
+				}
 			}
 		case c < 0x20:
-			switch c {
-			case '\n':
-				b.WriteString(`\n`)
-			case '\r':
-				b.WriteString(`\r`)
-			case '\t':
-				b.WriteString(`\t`)
-			default:
-				fmt.Fprintf(&b, `\u%04x`, c)
+			if b != nil {
+				switch c {
+				case '\n':
+					b.WriteString(`\n`)
+				case '\r':
+					b.WriteString(`\r`)
+				case '\t':
+					b.WriteString(`\t`)
+				default:
+					fmt.Fprintf(b, `\u%04x`, c)
+				}
 			}
 		default:
-			b.WriteByte(c)
+			if b != nil {
+				b.WriteByte(c)
+			}
 		}
 	}
-	return b.String()
+	sc.pos = len(s)
+	if !final {
+		return 0, scanNeedMore
+	}
+	return 0, scanNotFound
 }
 
-func isHex4(s string) bool {
+func partialCitePrefix(s []byte, pos int) bool {
+	rem := s[pos:]
+	if bytes.HasPrefix(citeStartBytes, rem) || bytes.HasPrefix(citeEndBytes, rem) || bytes.HasPrefix(citePrefixBytes, rem) {
+		return true
+	}
+	if bytes.HasPrefix(rem, citePrefixBytes) && bytes.IndexAny(rem, "]\n") < 0 {
+		return true
+	}
+	return false
+}
+
+func quoteLookaheadNeedMore(s []byte, i int, stack []jsonContainer, inKey bool) bool {
+	j := skipWSAndCite(s, i+1)
+	if j >= len(s) {
+		return true
+	}
+	if s[j] == '[' && partialCitePrefix(s, j) {
+		return true
+	}
+	if inKey {
+		return false
+	}
+	switch s[j] {
+	case '}', ']':
+		if len(stack) <= 1 {
+			k := skipWSAndCite(s, j+1)
+			return k >= len(s) || bytes.HasPrefix(toolFenceCloseBytes, s[k:]) || (s[k] == '[' && partialCitePrefix(s, k))
+		}
+		return skipWSAndCite(s, j+1) >= len(s)
+	case ',':
+		// 逗号后如果紧贴流尾且无法确定下一个键/值，等下一帧再判
+		if skipWSAndCite(s, j+1) >= len(s) {
+			return true
+		}
+		return len(stack) > 0 && stack[len(stack)-1].kind == '[' && len(s[j+1:]) > 0 && bytes.IndexByte(s[j+1:], ']') < 0
+	}
+	return false
+}
+
+// isStringCloseQuote 判断位置 i 的双引号是字符串收尾，还是漏转义的内部引号。
+//
+// 已知的非回溯边界：对象字符串值内部若出现与兄弟字段同形的 `, "key": ...`
+// （如 `{"content":"Say "hello", "note": "world""}`），局部无法在不破坏合法奇数引号
+// 字符串（如 `{"content":"5" pipe","note":"world"}`）的前提下区分，会按兄弟字段切开。
+func isStringCloseQuote(s []byte, i int, stack []jsonContainer, inKey bool, interiorQuotes, unescapedQuotes int, rootEndOK func(int) bool, final bool) bool {
+	j := skipWSAndCite(s, i+1)
+	if inKey {
+		return j < len(s) && s[j] == ':'
+	}
+	if j >= len(s) {
+		return rootEndOK == nil
+	}
+	var top byte
+	var parent []jsonContainer
+	if len(stack) > 0 {
+		top = stack[len(stack)-1].kind
+		parent = stack[:len(stack)-1]
+	}
+	switch s[j] {
+	case '}':
+		return top == '{' && isValidAfterClose(s, j+1, parent, rootEndOK, final)
+	case ']':
+		return top == '[' && isValidAfterClose(s, j+1, parent, rootEndOK, final)
+	case ',':
+		switch top {
+		case '{':
+			return looksLikeObjectKey(s, j+1)
+		case '[':
+			return looksLikeArrayValue(s, j+1, stack, interiorQuotes%2 == 0, unescapedQuotes, rootEndOK, final)
+		default:
+			return false
+		}
+	case '"':
+		// 紧贴的 ""（如 Say "hello""）或同一字符串里已经补过内部引号后的 " 视为内部引号；
+		// 空白隔开的 {"name":"a" "secret"} 保留原样让解析报错，不默默拼成同一个字符串。
+		if j == i+1 || interiorQuotes > 0 {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// skipWSAndCite 跳过 pos 起连续的 JSON 空白字符和外部 cite 标记。
+func skipWSAndCite(s []byte, pos int) int {
+	for pos < len(s) {
+		switch s[pos] {
+		case ' ', '\t', '\n', '\r':
+			pos++
+		case '[':
+			if m := citeMarkerRe.Find(s[pos:]); len(m) > 0 {
+				pos += len(m)
+				continue
+			}
+			return pos
+		default:
+			return pos
+		}
+	}
+	return pos
+}
+
+// isValidAfterClose 沿父容器栈递归校验闭合符（'}' 或 ']'）之后的下一个有效字符。
+func isValidAfterClose(s []byte, pos int, parent []jsonContainer, rootEndOK func(int) bool, final bool) bool {
+	k := skipWSAndCite(s, pos)
+	if len(parent) == 0 {
+		if rootEndOK != nil {
+			return k < len(s) && rootEndOK(k)
+		}
+		return k >= len(s)
+	}
+	if k >= len(s) {
+		return false
+	}
+	switch parent[len(parent)-1].kind {
+	case '{':
+		if s[k] == '}' {
+			return isValidAfterClose(s, k+1, parent[:len(parent)-1], rootEndOK, final)
+		}
+		if s[k] == ',' {
+			return looksLikeObjectKey(s, k+1)
+		}
+		return false
+	case '[':
+		if s[k] == ']' {
+			return isValidAfterClose(s, k+1, parent[:len(parent)-1], rootEndOK, final)
+		}
+		if s[k] == ',' {
+			return looksLikeArrayValue(s, k+1, parent, true, 0, rootEndOK, final)
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+// looksLikeObjectKey 检查逗号之后是否紧跟 `"key":` 形式的对象键。
+func looksLikeObjectKey(s []byte, pos int) bool {
+	pos = skipWSAndCite(s, pos)
+	if pos >= len(s) || s[pos] != '"' {
+		return false
+	}
+	i := pos + 1
+	for i < len(s) {
+		c := s[i]
+		if c == '\\' {
+			i += 2
+			continue
+		}
+		if c == '"' {
+			break
+		}
+		if c < 0x20 {
+			return false
+		}
+		i++
+	}
+	if i >= len(s) {
+		return false
+	}
+	colon := skipWSAndCite(s, i+1)
+	return colon < len(s) && s[colon] == ':'
+}
+
+// looksLikeArrayValue 检查逗号之后是否紧跟合法的数组元素开头及词法边界。
+// allowDirtyString 为 true 表示当前元素已闭合平衡（非未闭合内部引号），允许下一个
+// 字符串元素自身也包含未转义双引号。
+func looksLikeArrayValue(s []byte, pos int, stack []jsonContainer, allowDirtyString bool, unescapedQuotes int, rootEndOK func(int) bool, final bool) bool {
+	pos = skipWSAndCite(s, pos)
+	if pos >= len(s) {
+		return false
+	}
+	switch s[pos] {
+	case '"':
+		i := pos + 1
+		for i < len(s) {
+			c := s[i]
+			if c == '\\' {
+				i += 2
+				continue
+			}
+			if c == '"' {
+				break
+			}
+			if c < 0x20 {
+				return false
+			}
+			i++
+		}
+		if i >= len(s) {
+			return false
+		}
+		if isValidArrayElemEnd(s, i+1, stack, rootEndOK, final) {
+			return true
+		}
+		if allowDirtyString {
+			return true
+		}
+		// 当前元素含奇数个未转义引号时（如 "5\" pipe","Badge \"BN\" ready"），
+		// 检查当前连续字符串元素段（pos 到段末尾）的未转义双引号奇偶性（按段缓存，均摊 O(1)）：
+		// 单个含平衡自然语言引号的字符串（"Keep "A", "B" and ("C")"）切开后剩余引号数为奇数，
+		// 而独立的脏字符串元素（"Badge "BN" ready"）及同段后续字符串元素总引号数为偶数。
+		return hasEvenRemainingArrayQuotes(s, pos, stack, unescapedQuotes, rootEndOK, final)
+	case '{', '[':
+		return true
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		end, ok := scanJSONNumberEnd(s, pos)
+		return ok && isValidArrayElemEnd(s, end, stack, rootEndOK, final)
+	case 't':
+		return bytes.HasPrefix(s[pos:], jsonTrueBytes) && isValidArrayElemEnd(s, pos+4, stack, rootEndOK, final)
+	case 'f':
+		return bytes.HasPrefix(s[pos:], jsonFalseBytes) && isValidArrayElemEnd(s, pos+5, stack, rootEndOK, final)
+	case 'n':
+		return bytes.HasPrefix(s[pos:], jsonNullBytes) && isValidArrayElemEnd(s, pos+4, stack, rootEndOK, final)
+	default:
+		return false
+	}
+}
+
+// hasEvenRemainingArrayQuotes 检查从 pos 到当前连续字符串元素段末尾之间的未转义双引号数是否为偶数。
+// 首次触发时扫描至段末尾（外层 ']' 或深度 0 处的 ", <非字符串 JSON 值>"）并缓存在栈顶容器上，
+// 同一段内后续检查为 O(1)；若嵌套元素后又出现新的字符串段，会按新起点重新扫描缓存。
+func hasEvenRemainingArrayQuotes(s []byte, pos int, stack []jsonContainer, unescapedQuotes int, rootEndOK func(int) bool, final bool) bool {
+	if len(stack) == 0 || stack[len(stack)-1].kind != '[' {
+		return false
+	}
+	top := &stack[len(stack)-1]
+	if top.arrayEnd > 0 && pos >= top.arrayEnd {
+		top.arrayEnd = 0
+		top.arrayEndQuotes = 0
+	}
+	if top.arrayEnd == 0 {
+		endPos, remQuotes, ok := scanArrayStringSpanEnd(s, pos, stack[:len(stack)-1], rootEndOK, final)
+		if !ok {
+			if final {
+				top.arrayEnd = -1
+			}
+			return false
+		}
+		top.arrayEnd = endPos
+		top.arrayEndQuotes = unescapedQuotes + remQuotes
+	}
+	if top.arrayEnd <= pos {
+		return false
+	}
+	rem := top.arrayEndQuotes - unescapedQuotes
+	return rem > 0 && rem%2 == 0
+}
+
+// scanArrayStringSpanEnd 从 pos 扫描当前数组的连续字符串元素段末尾，返回终点位置及途中未转义双引号数。
+// 终点为：匹配当前数组的闭合 ']'，或引号后的 ',' 后紧跟非字符串 JSON 值（'['、'{'、true/false/null、数字）。
+// 不会把嵌套 [...] / {...} 内的引号计入外层奇偶性，也不会把嵌套 ']' 误缓存为外层数组终点。
+func scanArrayStringSpanEnd(s []byte, pos int, parent []jsonContainer, rootEndOK func(int) bool, final bool) (endPos, quotes int, ok bool) {
+	seenQuote := false
+	for k := pos; k < len(s); k++ {
+		c := s[k]
+		if c == '\\' && k+1 < len(s) {
+			if s[k+1] == '"' || s[k+1] == '\\' {
+				k++
+			}
+			continue
+		}
+		if c == '"' {
+			quotes++
+			seenQuote = true
+			j := skipWSAndCite(s, k+1)
+			if j < len(s) && s[j] == ',' && startsNonStringArrayValue(s, j+1, final) {
+				return j, quotes, true
+			}
+			continue
+		}
+		if c == '[' {
+			if m := citeMarkerRe.Find(s[k:]); len(m) > 0 {
+				k += len(m) - 1
+				continue
+			}
+		}
+		if c == ']' && seenQuote && isValidAfterClose(s, k+1, parent, rootEndOK, final) {
+			return k, quotes, true
+		}
+	}
+	return -1, 0, false
+}
+
+func startsNonStringArrayValue(s []byte, pos int, final bool) bool {
+	pos = skipWSAndCite(s, pos)
+	if pos >= len(s) {
+		return false
+	}
+	switch s[pos] {
+	case '{':
+		return true
+	case '[':
+		return len(citeMarkerRe.Find(s[pos:])) == 0
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		end, ok := scanJSONNumberEnd(s, pos)
+		return ok && hasArrayValueDelimiter(s, end, final)
+	case 't':
+		return bytes.HasPrefix(s[pos:], jsonTrueBytes) && hasArrayValueDelimiter(s, pos+4, final)
+	case 'f':
+		return bytes.HasPrefix(s[pos:], jsonFalseBytes) && hasArrayValueDelimiter(s, pos+5, final)
+	case 'n':
+		return bytes.HasPrefix(s[pos:], jsonNullBytes) && hasArrayValueDelimiter(s, pos+4, final)
+	default:
+		return false
+	}
+}
+
+func hasArrayValueDelimiter(s []byte, pos int, final bool) bool {
+	k := skipWSAndCite(s, pos)
+	if k >= len(s) {
+		return final
+	}
+	return s[k] == ',' || s[k] == ']'
+}
+
+// isValidArrayElemEnd 校验数组元素之后的字符是否为合法分隔符（','、']' 或 EOF）。
+func isValidArrayElemEnd(s []byte, pos int, stack []jsonContainer, rootEndOK func(int) bool, final bool) bool {
+	k := skipWSAndCite(s, pos)
+	if k >= len(s) {
+		return rootEndOK == nil
+	}
+	switch s[k] {
+	case ',':
+		return true
+	case ']':
+		if len(stack) > 0 && stack[len(stack)-1].kind == '[' {
+			return isValidAfterClose(s, k+1, stack[:len(stack)-1], rootEndOK, final)
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// scanJSONNumberEnd 按 RFC 8259 扫描数字字面量，返回结束位置与是否合法。
+func scanJSONNumberEnd(s []byte, pos int) (int, bool) {
+	i := pos
+	if i < len(s) && s[i] == '-' {
+		i++
+	}
+	if i >= len(s) || s[i] < '0' || s[i] > '9' {
+		return 0, false
+	}
+	if s[i] == '0' {
+		i++
+	} else {
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	}
+	if i < len(s) && s[i] == '.' {
+		i++
+		if i >= len(s) || s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		if i >= len(s) || s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	}
+	return i, true
+}
+
+func isHex4(s []byte) bool {
 	if len(s) != 4 {
 		return false
 	}
@@ -668,8 +1351,12 @@ func argsObject(v interface{}) (string, bool) {
 	case map[string]interface{}:
 		m = t
 	case string:
-		if json.Unmarshal([]byte(strings.TrimSpace(t)), &m) != nil || m == nil {
-			return "", false
+		trimmed := strings.TrimSpace(t)
+		if json.Unmarshal([]byte(trimmed), &m) != nil || m == nil {
+			m = nil
+			if json.Unmarshal([]byte(repairToolJSON(trimmed)), &m) != nil || m == nil {
+				return "", false
+			}
 		}
 	default:
 		return "", false
