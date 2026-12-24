@@ -530,7 +530,7 @@ func TestCallGeminiConvRetriesUnparseableToolCallOnceAndSucceeds(t *testing.T) {
 		st.turn++
 		if len(prompts) == 1 {
 			return &StreamResult{
-				Raw:              conversationTestRaw(t, "```tool_call\n{\"name\":\"eval\",\"arguments\":{\"code\":\"a\"%\"b\"}}\n```"),
+				Raw:              conversationTestRaw(t, "```tool_call\n{\"name\":\"eval\",\"arguments\":invalid}\n```"),
 				Reasoning:        "thinking...",
 				EmittedReasoning: "thinking...",
 				TotalMs:          1200,
@@ -570,7 +570,7 @@ func TestCallGeminiConvRetriesUnparseableToolCallOnceThenFails(t *testing.T) {
 		st.cid = "conv-repair-fail"
 		st.turn++
 		return &StreamResult{
-			Raw: conversationTestRaw(t, "```tool_call\n{\"name\":\"eval\",\"arguments\":{\"code\":\"a\"%\"b\"}}\n```"),
+			Raw: conversationTestRaw(t, "```tool_call\n{\"name\":\"eval\",\"arguments\":invalid}\n```"),
 		}, nil
 	})
 	msgs := []map[string]interface{}{{"role": "user", "content": "run eval"}}
