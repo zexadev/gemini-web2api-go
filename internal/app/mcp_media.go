@@ -80,15 +80,22 @@ func mcpGenerateMedia(model, prompt string, refs []string) (map[string]interface
 		content = append(content, mcpMediaContent(a))
 	}
 	if len(content) == 0 {
-		if text != "" { // 上游没出图，回了一段文字（如政策拒绝，#107）
-			return nil, fmt.Errorf("no media generated; upstream replied: %s", text)
-		}
-		return nil, fmt.Errorf("no media in the response")
+		return nil, mcpNoMediaError(text)
 	}
 	// 给模型一句话交代：产物已经在结果里了，免得它在正文里再复述 / 再贴一遍。
 	note := fmt.Sprintf("Generated %d file(s); they are attached to this result.", len(content))
 	return map[string]interface{}{"content": append([]interface{}{
 		map[string]interface{}{"type": "text", "text": note}}, content...)}, nil
+}
+
+// mcpNoMediaError 把「上游没出图」格式化为受长度保护的错误，避免长段文字回复灌爆 MCP 上下文。
+const maxMCPUpstreamReplyLen = 240
+
+func mcpNoMediaError(text string) error {
+	if text != "" { // 上游没出图，回了一段文字（如政策拒绝，#107）
+		return fmt.Errorf("no media generated; upstream replied: %s", truncate(text, maxMCPUpstreamReplyLen))
+	}
+	return fmt.Errorf("no media in the response")
 }
 
 // mcpMediaContent 按 mime 选 MCP 内容类型：image/* → image，audio/* → audio，
