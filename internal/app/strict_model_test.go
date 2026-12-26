@@ -169,6 +169,13 @@ func TestModelDowngraded(t *testing.T) {
 		{"gemini-4-hydrogen", "4 Hydrogen", false},
 		{"gemini-4-hydrogen-thinking", "4 Hydrogen High", false},
 		{"gemini-4-hydrogen-thinking", "4 Hydrogen Thinking High", false},
+		// 2026-12-26 实测：部分 Pro 账号网页端显示为 Helium，strict_model 应放行而非误判 429；
+		// 但高阶模型（Carbon/Neon）被换成 Helium 时仍必须判为降级。
+		{"gemini-4-hydrogen", "Helium", false},
+		{"gemini-4-hydrogen-thinking", "Helium High", false},
+		{"gemini-4-carbon", "Helium", true},
+		{"gemini-4-neon", "Helium", true},
+		{"gemini-4-hydrogen", "Heliumium", true},
 		// The old Flash names must accept the upstream rename without disabling strict_model.
 		{"gemini-3.8-flash", "4 Hydrogen", false},
 		{"gemini-3.7-flash", "4 Hydrogen", false},
