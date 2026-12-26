@@ -243,3 +243,22 @@ func TestImageFallbackModelsPrunedOnLoad(t *testing.T) {
 		t.Fatalf("retired name not pruned: %q", got.ImageFallbackModels)
 	}
 }
+
+func TestImageFallbackPromptNoDuplicatePrefix(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"a cat in the rain", "Generate an image: a cat in the rain"},
+		{"Generate an image: a cat", "Generate an image: a cat"},
+		{"generate an image of a minimalist blue cube", "generate an image of a minimalist blue cube"},
+		{"Create an image of a fox", "Create an image of a fox"},
+		{"Draw a lighthouse at dusk", "Draw a lighthouse at dusk"},
+		{"  Generate an image: spaced", "Generate an image: spaced"},
+	}
+	for _, tc := range cases {
+		if got := imageFallbackPrompt(tc.in); got != tc.want {
+			t.Errorf("imageFallbackPrompt(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

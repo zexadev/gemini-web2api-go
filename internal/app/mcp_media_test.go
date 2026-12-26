@@ -86,3 +86,21 @@ func TestMCPVideoTools(t *testing.T) {
 		t.Fatalf("with video: %v", m)
 	}
 }
+
+func TestMCPGenerateMediaTruncatesLongUpstreamReply(t *testing.T) {
+	longText := strings.Repeat("Docker volumes persist data independently of containers. ", 25)
+	err := mcpNoMediaError(longText)
+	if err == nil {
+		t.Fatal("expected error when upstream replies with text only")
+	}
+	msg := err.Error()
+	if !strings.HasPrefix(msg, "no media generated; upstream replied: ") {
+		t.Fatalf("unexpected error prefix: %q", msg)
+	}
+	if len(msg) > 320 {
+		t.Fatalf("upstream text reply was not truncated (len=%d): %q", len(msg), msg)
+	}
+	if err := mcpNoMediaError(""); err == nil || err.Error() != "no media in the response" {
+		t.Fatalf("empty reply error = %v", err)
+	}
+}

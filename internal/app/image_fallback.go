@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 )
@@ -78,9 +79,15 @@ func imageFallbackEligible(mc ModelConfig) bool {
 }
 
 // imageFallbackPrompt：文本模型只在提示词明说要图时才切去生图，而发给 gemini-image 的
-// 提示词常常只是画面描述（"a cat in the rain"）。
+// 提示词常常只是画面描述（"a cat in the rain"）。若已带明确生图动词前缀，不再重复叠加。
+var explicitImagePromptRe = regexp.MustCompile(`(?i)^(generate|create|draw|make)\s+(an?\s+)?(image|picture|illustration|photo)\b`)
+
 func imageFallbackPrompt(prompt string) string {
-	return "Generate an image: " + prompt
+	trimmed := strings.TrimSpace(prompt)
+	if explicitImagePromptRe.MatchString(trimmed) || strings.HasPrefix(strings.ToLower(trimmed), "draw ") {
+		return trimmed
+	}
+	return "Generate an image: " + trimmed
 }
 
 // noteEmitted 记下回调有没有往客户端写过东西。fn 为 nil 时原样返回 nil：
