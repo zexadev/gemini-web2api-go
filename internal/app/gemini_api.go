@@ -610,7 +610,7 @@ func (s *geminiStream) write(obj interface{}) {
 			s.w.Header().Set("Cache-Control", "no-cache")
 			s.w.Header().Set("X-Accel-Buffering", "no") // 关掉反代对 SSE 的缓冲，见 sse.go
 		} else {
-			s.w.Header().Set("Content-Type", "application/json")
+			s.w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		}
 		s.w.Header().Set("Access-Control-Allow-Origin", "*")
 		s.w.WriteHeader(200)
