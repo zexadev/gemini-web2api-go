@@ -409,9 +409,10 @@ The `-thinking` variants are the web UI's "extended thinking" switch, orthogonal
 |---|---|
 | `none` / `minimal` / `low`, `thinkingBudget: 0` | the plain model (a `-thinking` name is switched back to the plain one too) |
 | `high` / `xhigh`, a positive `thinkingBudget` | the `-thinking` variant |
-| `medium`, not set, `thinkingBudget: -1` | no change; the model name decides |
+| `medium` | request Medium on Helium, otherwise keep the named tier |
+| not set, `thinkingBudget: -1` | keep the named tier |
 
-`medium` is not mapped to the upstream Medium tier: it is OpenAI's default, and some clients send it even when nothing was chosen; the Medium tier also hasn't been verified on Hydrogen yet. Models without a `-thinking` variant (such as `gemini-4-carbon` and the media models) and anonymous requests ignore these parameters. The `model` in the response is still the name you requested. For Neon / Carbon, `high` currently behaves like the `-thinking` names: you get the normal tier (see "Can I use Gemini 4 Carbon (formerly 4 Argon) through this? How?" below). Codex CLI doesn't send an effort for these model names by default; it only does once `model_reasoning_effort` is set in its config.
+Helium requests Low, Medium and High with wire values 1, 4 and 2 respectively. The effective tier depends on account access. Paid tiers have not been verified live. Models without a `-thinking` variant (such as `gemini-4-carbon` and the media models) and anonymous requests ignore these parameters. The `model` in the response is still the name you requested. For Neon / Carbon, `high` currently behaves like the `-thinking` names: you get the normal tier (see "Can I use Gemini 4 Carbon (formerly 4 Argon) through this? How?" below). Codex CLI doesn't send an effort for these model names by default; it only does once `model_reasoning_effort` is set in its config.
 
 The old names `gemini-3.5-flash`, `gemini-3.5-flash-thinking`, `gemini-3.5-flash-thinking-lite`, `gemini-auto` and `gemini-flash-lite` were **removed** (they now return 400): the backend has no entries for them, and keeping them only suggested there were five distinct models to choose from.
 

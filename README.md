@@ -413,9 +413,10 @@ Hydrogen 仅提供网页端普通档和扩展/High 档，不提供官方 API 的
 |---|---|
 | `none` / `minimal` / `low`，`thinkingBudget: 0` | 用普通版（请求的是 `-thinking` 名也切回普通版） |
 | `high` / `xhigh`，`thinkingBudget` 为正数 | 用 `-thinking` 版 |
-| `medium`、没传、`thinkingBudget: -1` | 不改，按模型名 |
+| `medium` | Helium 请求中档，其他模型按模型名 |
+| 没传、`thinkingBudget: -1` | 不改，按模型名 |
 
-`medium` 不映射到上游的中档：它是 OpenAI 的默认值，有的客户端什么都没选也会发；中档在 Hydrogen 上也还没验证。
+Helium 的低、中、高分别请求线值 1、4、2。实际档位取决于账号权限，付费档尚未实测。
 没有 `-thinking` 版的模型（如 `gemini-4-carbon`、媒体模型）和匿名请求会忽略这些参数。返回的 `model` 仍是请求里写的名字。
 Neon / Carbon 传 `high` 目前跟用 `-thinking` 名一样，拿到的是普通档（原因见下文「能用 Gemini 4 Carbon（原 4 Argon）吗？」）。
 Codex CLI 对这类模型名默认不带 effort，只有在配置里设了 `model_reasoning_effort` 才会带上。
