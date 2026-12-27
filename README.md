@@ -92,6 +92,7 @@
 **模型**
 - 匿名可用 `gemini-3.6-flash`、`gemini-3.5-flash-lite`，含联网搜索（匿名下 `gemini-3.6-flash` 走网页的 Auto，由 Gemini 按问题分到 4 Hydrogen 或 3.5 Flash-Lite，见[模型](#模型)）
 - `gemini-4-hydrogen` 挂任意 Google 账号 cookie 可用（免费号也行）
+- `gemini-4-helium` 和 `gemini-4-helium-thinking` 与 Hydrogen 共用登录路由，实际模型由 Google 决定。开启 `strict_model` 后，请求 Helium 时若上游回报 Hydrogen 或 Flash-Lite，服务会拒绝该响应。模型出现在列表中不代表账号已开通。
 - `gemini-4-neon`（接替 3.1 Pro）、`gemini-4-carbon`（原 4 Argon）要付费 / Ultra 账号的 cookie
 - 各模型都有 `-thinking` 版（扩展思考），挂 cookie 后可用
 - 老名字 `gemini-3.1-pro`、`gemini-4-argon` 照样能用，分别落到 4 Neon 和 4 Carbon

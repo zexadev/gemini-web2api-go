@@ -93,6 +93,7 @@ The projects most often compared with this one are the Python [Sophomoresty/gemi
 **Models**
 - `gemini-3.6-flash` and `gemini-3.5-flash-lite` work anonymously, web search included (anonymously `gemini-3.6-flash` goes through the web app's Auto, which sends each question to 4 Hydrogen or 3.5 Flash-Lite, see [Models](#models))
 - `gemini-4-hydrogen` works with any Google account's cookie (free accounts included)
+- `gemini-4-helium` and `gemini-4-helium-thinking` use the same signed-in route as Hydrogen. Google controls which model serves it. Enable `strict_model` to reject a reported Hydrogen or Flash-Lite response when requesting Helium. Listing a model does not guarantee account access.
 - `gemini-4-neon` (successor of 3.1 Pro) and `gemini-4-carbon` (formerly 4 Argon) need a cookie from a paid / Ultra account
 - Every model has a `-thinking` variant (extended thinking), available with a cookie
 - The old names `gemini-3.1-pro` and `gemini-4-argon` still work and land on 4 Neon and 4 Carbon

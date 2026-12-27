@@ -46,7 +46,7 @@ func TestHydrogenRouting(t *testing.T) {
 	}
 }
 
-func TestHydrogenCookieGateAndModelLists(t *testing.T) {
+func TestHydrogenAndHeliumCookieGateAndModelLists(t *testing.T) {
 	for _, signedIn := range []bool{false, true} {
 		label := "anonymous"
 		if signedIn {
@@ -56,7 +56,7 @@ func TestHydrogenCookieGateAndModelLists(t *testing.T) {
 			if signedIn {
 				withPoolCookie(t)
 			}
-			for _, name := range []string{"gemini-4-hydrogen", "gemini-4-hydrogen-thinking"} {
+			for _, name := range []string{"gemini-4-hydrogen", "gemini-4-hydrogen-thinking", "gemini-4-helium", "gemini-4-helium-thinking"} {
 				_, _, err := resolveModel(name)
 				if signedIn && err != nil {
 					t.Fatalf("%s: %v", name, err)
@@ -83,5 +83,20 @@ func TestHydrogenCookieGateAndModelLists(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHeliumRouting(t *testing.T) {
+	withPoolCookie(t)
+	for _, suffix := range []string{"", "-thinking"} {
+		id := "gemini-4-helium" + suffix
+		name, mc, err := resolveModel(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := Models["gemini-4-hydrogen"+suffix]
+		if name != id || mc.HexID != base.HexID || mc.Mode != base.Mode || mc.thinkWire() != base.thinkWire() {
+			t.Fatalf("unexpected route for %s: %+v", id, mc)
+		}
 	}
 }
