@@ -93,6 +93,7 @@ The projects most often compared with this one are the Python [Sophomoresty/gemi
 **Models**
 - `gemini-3.6-flash` and `gemini-3.5-flash-lite` work anonymously, web search included (anonymously `gemini-3.6-flash` goes through the web app's Auto, which sends each question to 4 Hydrogen or 3.5 Flash-Lite, see [Models](#models))
 - `gemini-4-hydrogen` works with any Google account's cookie (free accounts included)
+- `gemini-4-helium` and `gemini-4-helium-thinking` use the same signed-in route as Hydrogen. Google controls which model serves it. Enable `strict_model` to reject a reported Hydrogen or Flash-Lite response when requesting Helium. Listing a model does not guarantee account access.
 - `gemini-4-neon` (successor of 3.1 Pro) and `gemini-4-carbon` (formerly 4 Argon) need a cookie from a paid / Ultra account
 - Every model has a `-thinking` variant (extended thinking), available with a cookie
 - The old names `gemini-3.1-pro` and `gemini-4-argon` still work and land on 4 Neon and 4 Carbon
@@ -408,9 +409,10 @@ The `-thinking` variants are the web UI's "extended thinking" switch, orthogonal
 |---|---|
 | `none` / `minimal` / `low`, `thinkingBudget: 0` | the plain model (a `-thinking` name is switched back to the plain one too) |
 | `high` / `xhigh`, a positive `thinkingBudget` | the `-thinking` variant |
-| `medium`, not set, `thinkingBudget: -1` | no change; the model name decides |
+| `medium` | request Medium on Helium, otherwise keep the named tier |
+| not set, `thinkingBudget: -1` | keep the named tier |
 
-`medium` is not mapped to the upstream Medium tier: it is OpenAI's default, and some clients send it even when nothing was chosen; the Medium tier also hasn't been verified on Hydrogen yet. Models without a `-thinking` variant (such as `gemini-4-carbon` and the media models) and anonymous requests ignore these parameters. The `model` in the response is still the name you requested. For Neon / Carbon, `high` currently behaves like the `-thinking` names: you get the normal tier (see "Can I use Gemini 4 Carbon (formerly 4 Argon) through this? How?" below). Codex CLI doesn't send an effort for these model names by default; it only does once `model_reasoning_effort` is set in its config.
+Helium requests Low, Medium and High with wire values 1, 4 and 2 respectively. The effective tier depends on account access. Paid tiers have not been verified live. Models without a `-thinking` variant (such as `gemini-4-carbon` and the media models) and anonymous requests ignore these parameters. The `model` in the response is still the name you requested. For Neon / Carbon, `high` currently behaves like the `-thinking` names: you get the normal tier (see "Can I use Gemini 4 Carbon (formerly 4 Argon) through this? How?" below). Codex CLI doesn't send an effort for these model names by default; it only does once `model_reasoning_effort` is set in its config.
 
 The old names `gemini-3.5-flash`, `gemini-3.5-flash-thinking`, `gemini-3.5-flash-thinking-lite`, `gemini-auto` and `gemini-flash-lite` were **removed** (they now return 400): the backend has no entries for them, and keeping them only suggested there were five distinct models to choose from.
 

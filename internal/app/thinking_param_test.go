@@ -9,7 +9,7 @@ import (
 
 func TestEffortThinking(t *testing.T) {
 	for in, want := range map[string]thinkingChoice{
-		"": thinkingAsModel, "medium": thinkingAsModel, "MEDIUM": thinkingAsModel, "auto": thinkingAsModel,
+		"": thinkingAsModel, "medium": thinkingMiddle, "MEDIUM": thinkingMiddle, "auto": thinkingAsModel,
 		"none": thinkingOff, "minimal": thinkingOff, "low": thinkingOff, " Low ": thinkingOff,
 		"high": thinkingHigh, "xhigh": thinkingHigh, "HIGH": thinkingHigh,
 	} {
@@ -31,8 +31,8 @@ func TestGeminiThinking(t *testing.T) {
 		{"", n(0), thinkingOff},
 		{"", n(1024), thinkingHigh},
 		{"HIGH", nil, thinkingHigh},
-		{"low", n(4096), thinkingOff},     // thinkingLevel 优先
-		{"MEDIUM", n(0), thinkingAsModel}, // medium 也是「有值」，不回落到 budget
+		{"low", n(4096), thinkingOff},    // thinkingLevel 优先
+		{"MEDIUM", n(0), thinkingMiddle}, // medium 也是「有值」，不回落到 budget
 	} {
 		if got := geminiThinking(tc.level, tc.budget); got != tc.want {
 			t.Errorf("geminiThinking(%q, %v) = %v, want %v", tc.level, tc.budget, got, tc.want)
@@ -136,6 +136,20 @@ func TestThinkingParamReachesUpstream(t *testing.T) {
 		}
 		if got.modelCfg.Thinking != tc.thinking {
 			t.Errorf("gemini %s %s: thinking=%v, want %v", tc.model, tc.cfg, got.modelCfg.Thinking, tc.thinking)
+		}
+	}
+}
+
+func TestHeliumEffort(t *testing.T) {
+	withPoolCookie(t)
+	for _, name := range []string{"gemini-4-helium", "gemini-4-helium-thinking"} {
+		for effort, want := range map[string]int{"low": 1, "medium": 4, "high": 2} {
+			for _, choice := range []thinkingChoice{effortThinking(effort), geminiThinking(strings.ToUpper(effort), nil)} {
+				got := withThinking(name, Models[name], choice)
+				if got.thinkWire() != want || got.Upstream != "4 Helium" || !modelNeedsLogin(got) {
+					t.Errorf("%s %s: %+v", name, effort, got)
+				}
+			}
 		}
 	}
 }
