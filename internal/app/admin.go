@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"sort"
 	"strconv"
@@ -25,13 +26,33 @@ func newSessionToken() string {
 	return hex.EncodeToString(b)
 }
 
+// isDirectLoopbackRequest checks that the TCP peer is a loopback address AND
+// no reverse-proxy forwarding headers are present (preventing unauthenticated
+// admin access when exposed behind a local reverse proxy).
+func isDirectLoopbackRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	for _, hdr := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "CF-Connecting-IP", "X-Forwarded-Host"} {
+		if strings.TrimSpace(r.Header.Get(hdr)) != "" {
+			return false
+		}
+	}
+	host := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil && h != "" {
+		host = h
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // authOK accepts either:
 //  1. Cookie gemini_admin_session matching a valid sessions row
 //  2. Authorization: Bearer <admin_token>
 //  3. ?token=<admin_token> query param (for embedded HTML <a href> use)
 func authOK(r *http.Request) bool {
 	if cfg.AdminToken == "" {
-		return true // unauthenticated mode (only safe behind 127.0.0.1)
+		return isDirectLoopbackRequest(r) // unauthenticated mode is strictly direct loopback-only
 	}
 	if c, err := r.Cookie(sessionCookieName); err == nil && validSession(c.Value) {
 		return true

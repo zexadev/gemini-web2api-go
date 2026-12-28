@@ -52,12 +52,25 @@ func cookieAcctView(a CookieAccount) map[string]interface{} {
 	case a.LastOkAt == 0:
 		health = "unknown"
 	}
+	blockEntry, isBlocked := accountBlockInfo(a.ID)
+	cooling := accountCoolingModels(a.ID)
+	state := accountStateSummary(a, isBlocked, cooling)
+	blockReason := ""
+	var blockUntil int64
+	if isBlocked {
+		blockReason = blockEntry.Reason
+		blockUntil = blockEntry.Until.Unix()
+	}
 	return map[string]interface{}{
-		"id":           a.ID,
-		"label":        a.Label,
-		"status":       a.Status,
-		"health":       health,
-		"note":         a.Note,
+		"id":             a.ID,
+		"label":          a.Label,
+		"status":         a.Status,
+		"health":         health,
+		"state":          state,
+		"block_reason":   blockReason,
+		"block_until":    blockUntil,
+		"cooling_models": cooling,
+		"note":           a.Note,
 		"created_at":   a.CreatedAt,
 		"last_used_at": a.LastUsedAt,
 		"last_ok_at":   a.LastOkAt,
