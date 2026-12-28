@@ -3,6 +3,9 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -288,10 +291,17 @@ func pickProxyPreferring(preferID int64) (Proxy, bool, string) {
 			}
 		}
 	}
-	// 从轮询起点开始,找第一个 slot 没满的
-	start := atomic.AddUint64(&proxyCursor, 1) - 1
-	for i := 0; i < len(pool); i++ {
-		p := pool[(int(start)+i)%len(pool)]
+	// 加权轮询：weight 夹在 [1, 100]，按权重决定起始位，满了仍按序试完整个池子。
+	weighted := weightedProxyIndices(pool)
+	start := int(atomic.AddUint64(&proxyCursor, 1)-1) % len(weighted)
+	tried := make([]bool, len(pool))
+	for i := 0; i < len(weighted); i++ {
+		idx := weighted[(start+i)%len(weighted)]
+		if tried[idx] {
+			continue
+		}
+		tried[idx] = true
+		p := pool[idx]
 		if ok, reason := trySlotAcquire(p.ID); ok {
 			return p, true, ""
 		} else {
@@ -299,6 +309,60 @@ func pickProxyPreferring(preferID int64) (Proxy, bool, string) {
 		}
 	}
 	return Proxy{}, false, blockedReason
+}
+
+// weightedProxyIndices returns pool index slots repeated by each proxy's weight (clamped to [1, 100]).
+func weightedProxyIndices(pool []Proxy) []int {
+	out := make([]int, 0, len(pool))
+	for i, p := range pool {
+		w := p.Weight
+		if w < 1 {
+			w = 1
+		} else if w > 100 {
+			w = 100
+		}
+		for j := 0; j < w; j++ {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// resolveSecondaryProxy picks a proxy for background/auxiliary outbound calls
+// (cookie rotation, quota checks, remote image fetches) without leaking the
+// host IP when a proxy pool is configured and fallback_direct is disabled.
+// Returns ("", 0, nil) only when no proxies are configured or fallback_direct
+// explicitly allows direct fallback.
+func resolveSecondaryProxy(preferID int64) (string, int64, error) {
+	proxyMu.RLock()
+	defer proxyMu.RUnlock()
+	if len(proxyCache) == 0 {
+		return "", 0, nil
+	}
+	now := time.Now().Unix()
+	cooldown := rtCfg().ProxyCooldownMin
+	if preferID > 0 {
+		for _, p := range proxyCache {
+			if p.ID == preferID && proxyUsable(p, now, cooldown) {
+				return p.URL, p.ID, nil
+			}
+		}
+	}
+	var pool []Proxy
+	for _, p := range proxyCache {
+		if proxyUsable(p, now, cooldown) {
+			pool = append(pool, p)
+		}
+	}
+	if len(pool) > 0 {
+		weighted := weightedProxyIndices(pool)
+		idx := weighted[int(atomic.AddUint64(&proxyCursor, 1)-1)%len(weighted)]
+		return pool[idx].URL, pool[idx].ID, nil
+	}
+	if rtCfg().FallbackDirect {
+		return "", 0, nil
+	}
+	return "", 0, errors.New("no usable proxy available (fallback_direct is disabled)")
 }
 
 // recordProxyResult 回写一次请求的结果，并同步更新内存里那一条。
@@ -313,6 +377,7 @@ func recordProxyResult(id int64, success bool, errStr string) {
 	if id == 0 {
 		return
 	}
+	errStr = redactProxySecrets(errStr)
 	now := time.Now().Unix()
 	if success {
 		_, _ = getDB().Exec(`UPDATE proxies SET fail_count=0, last_used=?, last_error='' WHERE id=?`, now, id)
@@ -359,23 +424,104 @@ func proxyCreate(name, url string, weight int) (int64, error) {
 	return id, nil
 }
 
-// validateProxyURL 校验代理 URL 协议。
-// 支持 http / https / socks5 / socks5h。
-//
-// scheme 按大小写不敏感比：URL 的 scheme 本来就不区分大小写，url.Parse 会统一转小写，
-// 所以 HTTP:// 在 4.0.0 那条不做校验的静态代理路径上是能正常工作的。校验若大小写
-// 敏感，升级时就会把这种值拦下来 —— 用户什么都没改，代理却不工作了。
+// validateProxyURL strictly validates a proxy URL (scheme, host, optional port,
+// and absence of whitespace/control characters) so malformed URLs cannot silently
+// cause net/http to fall back to direct host connections.
 func validateProxyURL(s string) error {
-	low := strings.ToLower(s)
-	for _, p := range []string{"http://", "https://", "socks5://", "socks5h://"} {
-		if strings.HasPrefix(low, p) {
-			return nil
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return errors.New("proxy URL is empty")
+	}
+	if trimmed != s || strings.ContainsAny(trimmed, " \t\r\n") {
+		return errors.New("proxy URL must not contain whitespace or control characters")
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("proxy URL must not contain control characters")
 		}
 	}
-	return errors.New("代理 URL 必须以 http:// / https:// / socks5:// / socks5h:// 开头")
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid proxy URL: %w", err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return errors.New("代理 URL 必须以 http:// / https:// / socks5:// / socks5h:// 开头")
+	}
+	if u.Hostname() == "" {
+		return errors.New("proxy URL must include a host")
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("invalid proxy port: %s", port)
+		}
+	}
+	return nil
 }
 
-func proxyUpdate(id int64, name, url string, enabled *bool, weight *int) error {
+var proxySecretRe = regexp.MustCompile(`(?i)\b((?:https?|socks5h?)://)([^/\s@]+)@`)
+
+// maskProxyURL masks embedded userinfo credentials in a proxy URL for safe display
+// in Admin API/UI responses and logs.
+func maskProxyURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" {
+		return redactProxySecrets(raw)
+	}
+	if u.User == nil {
+		return raw
+	}
+	user := u.User.Username()
+	masked := u.Scheme + "://"
+	if user != "" {
+		masked += user + ":***@"
+	} else {
+		masked += "***@"
+	}
+	masked += u.Host + u.RequestURI()
+	return masked
+}
+
+// proxyHasCredentials reports whether raw embeds userinfo credentials.
+func proxyHasCredentials(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return proxySecretRe.MatchString(raw)
+	}
+	return u.User != nil
+}
+
+// redactProxySecrets redacts any embedded proxy credentials (scheme://user:pass@)
+// from arbitrary error strings or log lines.
+func redactProxySecrets(s string) string {
+	if s == "" || !strings.Contains(s, "@") {
+		return s
+	}
+	return proxySecretRe.ReplaceAllStringFunc(s, func(match string) string {
+		m := proxySecretRe.FindStringSubmatch(match)
+		if len(m) < 3 {
+			return match
+		}
+		scheme, userinfo := m[1], m[2]
+		if colon := strings.IndexByte(userinfo, ':'); colon > 0 {
+			return scheme + userinfo[:colon] + ":***@"
+		}
+		return scheme + "***@"
+	})
+}
+
+func proxyUpdate(id int64, name, rawURL string, enabled *bool, weight *int) error {
+	if rawURL != "" {
+		if err := validateProxyURL(rawURL); err != nil {
+			return err
+		}
+	}
+	if weight != nil && *weight < 1 {
+		return errors.New("weight must be >= 1")
+	}
+	oldURL := proxyURLByID(id)
 	q := `UPDATE proxies SET `
 	args := []interface{}{}
 	parts := []string{}
@@ -383,9 +529,9 @@ func proxyUpdate(id int64, name, url string, enabled *bool, weight *int) error {
 		parts = append(parts, "name=?")
 		args = append(args, name)
 	}
-	if url != "" {
+	if rawURL != "" {
 		parts = append(parts, "url=?")
-		args = append(args, url)
+		args = append(args, rawURL)
 	}
 	if enabled != nil {
 		v := 0
@@ -406,14 +552,21 @@ func proxyUpdate(id int64, name, url string, enabled *bool, weight *int) error {
 	args = append(args, id)
 	_, err := getDB().Exec(q, args...)
 	if err == nil {
+		if oldURL != "" && (rawURL != "" && rawURL != oldURL || (enabled != nil && !*enabled)) {
+			evictStdlibClientsForProxy(oldURL)
+		}
 		loadProxies()
 	}
 	return err
 }
 
 func proxyDelete(id int64) error {
+	oldURL := proxyURLByID(id)
 	_, err := getDB().Exec(`DELETE FROM proxies WHERE id=?`, id)
 	if err == nil {
+		if oldURL != "" {
+			evictStdlibClientsForProxy(oldURL)
+		}
 		loadProxies()
 	}
 	return err

@@ -1,9 +1,13 @@
 package app
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -107,38 +111,193 @@ func getTLSClient() tls_client.HttpClient {
 // 不走代理时仍然用 getTLSClient（保留 utls/chrome146 真指纹优势）。
 
 var (
-	stdlibClientCache sync.Map // proxyURL|超时秒数 -> *http.Client
+	stdlibClientCache   sync.Map // proxyURL|超时秒数 -> *http.Client
+	stdlibClientCacheMu sync.Mutex
+	stdlibClientCount   int
 )
 
+const maxStdlibClientCacheEntries = 256
+
+type errRoundTripper struct {
+	err error
+}
+
+func (e errRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, e.err
+}
+
+type autoResetStdlibTransport struct {
+	base     *http.Transport
+	key      string
+	proxyURL string
+	client   *http.Client
+}
+
+func shouldResetStdlibClient(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	for _, kw := range []string{
+		"context deadline exceeded",
+		"client.timeout",
+		"i/o timeout",
+		"unexpected eof",
+		"connection reset",
+		"broken pipe",
+		"tls handshake timeout",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *autoResetStdlibTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		var ctx context.Context
+		if req != nil {
+			ctx = req.Context()
+		}
+		if shouldResetStdlibClient(ctx, err) {
+			evictStdlibClient(t.key, t.client, t.base, t.proxyURL)
+		}
+	}
+	return resp, err
+}
+
+func evictStdlibClient(key string, target *http.Client, transport *http.Transport, proxyURL string) {
+	stdlibClientCacheMu.Lock()
+	evicted := false
+	if cur, ok := stdlibClientCache.Load(key); ok && cur == target {
+		stdlibClientCache.Delete(key)
+		if stdlibClientCount > 0 {
+			stdlibClientCount--
+		}
+		evicted = true
+	}
+	stdlibClientCacheMu.Unlock()
+	if evicted && transport != nil {
+		transport.CloseIdleConnections()
+		logf("[client] evicted stale proxied client (%s) after transport timeout/error", maskProxyURL(proxyURL))
+	}
+}
+
+func evictStdlibClientsForProxy(proxyURL string) {
+	if proxyURL == "" {
+		return
+	}
+	prefix := proxyURL + "|"
+	var toClose []*http.Client
+	stdlibClientCacheMu.Lock()
+	stdlibClientCache.Range(func(k, v any) bool {
+		ks, ok := k.(string)
+		if ok && strings.HasPrefix(ks, prefix) {
+			stdlibClientCache.Delete(k)
+			if stdlibClientCount > 0 {
+				stdlibClientCount--
+			}
+			if c, ok := v.(*http.Client); ok {
+				toClose = append(toClose, c)
+			}
+		}
+		return true
+	})
+	stdlibClientCacheMu.Unlock()
+	for _, c := range toClose {
+		c.CloseIdleConnections()
+	}
+}
+
 // getStdlibClient returns an http.Client routed through proxyURL.
-// proxyURL must not be empty (caller checks).
+// Fails closed if proxyURL is invalid instead of silently leaking direct host IP.
 func getStdlibClient(proxyURL string) *http.Client {
 	// 同 getTLSClient：超时进 key，面板改超时后换新客户端。
 	timeout := rtCfg().RequestTimeout
+	if timeout <= 0 {
+		timeout = 180
+	}
 	key := fmt.Sprintf("%s|%d", proxyURL, timeout)
 	if cached, ok := stdlibClientCache.Load(key); ok {
 		return cached.(*http.Client)
 	}
+	if err := validateProxyURL(proxyURL); err != nil {
+		return &http.Client{
+			Timeout:   time.Duration(timeout) * time.Second,
+			Transport: errRoundTripper{err: fmt.Errorf("invalid proxy URL (%s): %w", maskProxyURL(proxyURL), err)},
+		}
+	}
+	u, err := url.Parse(strings.TrimSpace(proxyURL))
+	if err != nil {
+		return &http.Client{
+			Timeout:   time.Duration(timeout) * time.Second,
+			Transport: errRoundTripper{err: fmt.Errorf("invalid proxy URL (%s): %w", maskProxyURL(proxyURL), err)},
+		}
+	}
+	dialTimeout := 30 * time.Second
+	if time.Duration(timeout)*time.Second < dialTimeout {
+		dialTimeout = time.Duration(timeout) * time.Second
+	}
 	t := &http.Transport{
-		MaxIdleConns:        100,
-		MaxIdleConnsPerHost: 20,
-		IdleConnTimeout:     90 * time.Second,
-		DisableCompression:  false,
+		Proxy: http.ProxyURL(u),
+		DialContext: (&net.Dialer{
+			Timeout:   dialTimeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   20 * time.Second,
+		ResponseHeaderTimeout: time.Duration(timeout) * time.Second,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   20,
+		IdleConnTimeout:       90 * time.Second,
+		DisableCompression:    false,
 		// 走代理时不强求 HTTP/2，部分代理不支持。
 		ForceAttemptHTTP2: false,
 	}
-	if u, err := url.Parse(proxyURL); err == nil {
-		t.Proxy = http.ProxyURL(u)
+	rt := &autoResetStdlibTransport{
+		base:     t,
+		key:      key,
+		proxyURL: proxyURL,
 	}
 	c := &http.Client{
 		Timeout:   time.Duration(timeout) * time.Second,
-		Transport: t,
+		Transport: rt,
 		// 跟 tls-client 一致：不自动跟随重定向（302 是诊断信号）
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
+	rt.client = c
+	stdlibClientCacheMu.Lock()
+	if cached, ok := stdlibClientCache.Load(key); ok {
+		stdlibClientCacheMu.Unlock()
+		return cached.(*http.Client)
+	}
+	if stdlibClientCount >= maxStdlibClientCacheEntries {
+		// Evict existing entries when cache grows too large (e.g. frequent proxy/timeout churn).
+		stdlibClientCache.Range(func(k, v any) bool {
+			stdlibClientCache.Delete(k)
+			if old, ok := v.(*http.Client); ok {
+				old.CloseIdleConnections()
+			}
+			return true
+		})
+		stdlibClientCount = 0
+	}
 	stdlibClientCache.Store(key, c)
+	stdlibClientCount++
+	stdlibClientCacheMu.Unlock()
 	return c
 }
 
