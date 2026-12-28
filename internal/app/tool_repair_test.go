@@ -107,3 +107,76 @@ func TestParseToolCallsDiagIncludesRepairErrorWhenDifferent(t *testing.T) {
 		t.Errorf("相同错误不应重复 after repair：%q", sameWhy)
 	}
 }
+
+func TestParseToolCallsXMLAndDeferExecuteUnwrap(t *testing.T) {
+	clean, calls, why := parseToolCallsDiag("Let me check.\n<tool_call>\n{\"name\":\"DeferExecuteTool\",\"arguments\":{\"tool_name\":\"read_file\",\"arguments\":{\"path\":\"README.md\"}}}\n</tool_call>")
+	if why != "" || len(calls) != 1 {
+		t.Fatalf("why=%q calls=%v", why, calls)
+	}
+	if clean != "Let me check." || calls[0].Function.Name != "read_file" || calls[0].Function.Arguments != `{"path":"README.md"}` {
+		t.Fatalf("clean=%q call=%+v", clean, calls[0].Function)
+	}
+
+	// Literal <tool_call> inside an existing ```tool_call string argument must not be rewritten.
+	fenced := "```tool_call\n{\"name\":\"write_file\",\"arguments\":{\"content\":\"<tool_call>literal</tool_call>\"}}\n```"
+	_, calls2, why2 := parseToolCallsDiag(fenced)
+	if why2 != "" || len(calls2) != 1 {
+		t.Fatalf("fenced literal XML mangled: why=%q calls=%+v", why2, calls2)
+	}
+	var parsedArgs map[string]string
+	if err := json.Unmarshal([]byte(calls2[0].Function.Arguments), &parsedArgs); err != nil || parsedArgs["content"] != "<tool_call>literal</tool_call>" {
+		t.Fatalf("fenced literal XML mangled: err=%v args=%q", err, calls2[0].Function.Arguments)
+	}
+}
+
+func TestCompactToolDefsAndResearchToolStripping(t *testing.T) {
+	tools := []map[string]interface{}{
+		{"type": "function", "function": map[string]interface{}{"name": "google_search", "description": "upstream pseudo tool"}},
+		{"type": "function", "function": map[string]interface{}{"name": "web_search_preview", "description": "openai pseudo tool"}},
+		{"type": "function", "function": map[string]interface{}{"name": "mcp__brave__web_search", "description": "real MCP search", "parameters": map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"query": map[string]interface{}{"type": "string", "description": strings.Repeat("search query details ", 25)},
+			},
+			"required": []interface{}{"query"},
+		}}},
+	}
+	for i := 0; i < 15; i++ {
+		tools = append(tools, map[string]interface{}{
+			"type": "function",
+			"function": map[string]interface{}{
+				"name":        "tool_" + string(rune('a'+i)),
+				"description": strings.Repeat("verbose tool description boilerplate ", 10),
+				"parameters": map[string]interface{}{
+					"type":                 "object",
+					"additionalProperties": false,
+					"properties": map[string]interface{}{
+						"mode":   map[string]interface{}{"type": "string", "enum": []interface{}{"fast", "deep"}, "description": strings.Repeat("mode docs ", 15)},
+						"target": map[string]interface{}{"anyOf": []interface{}{map[string]interface{}{"type": "string"}, map[string]interface{}{"type": "integer"}, map[string]interface{}{"type": "null"}}},
+						"opts": map[string]interface{}{
+							"type": "object",
+							"properties": map[string]interface{}{
+								"recursive": map[string]interface{}{"type": "boolean"},
+							},
+							"required": []interface{}{"recursive"},
+						},
+					},
+					"required": []interface{}{"mode"},
+				},
+			},
+		})
+	}
+	prompt, _ := messagesToPrompt([]map[string]interface{}{{"role": "user", "content": "hi"}}, tools, "auto")
+	if strings.Contains(prompt, `"google_search"`) || strings.Contains(prompt, `"web_search_preview"`) {
+		t.Fatalf("expected upstream pseudo-tools to be stripped from prompt")
+	}
+	if !strings.Contains(prompt, `"mcp__brave__web_search"`) {
+		t.Fatalf("expected namespaced MCP web_search tool to survive")
+	}
+	if !strings.Contains(prompt, "string[fast|deep]*") || !strings.Contains(prompt, "string|integer") || !strings.Contains(prompt, "{recursive*:boolean}") {
+		t.Fatalf("compact schema missing expected type/enum/union/object markers:\n%s", prompt)
+	}
+	if len(prompt) > 12000 {
+		t.Fatalf("expected compacted tool prompt under 12KB, got %d bytes", len(prompt))
+	}
+}

@@ -73,7 +73,7 @@ func buildPrompt(messages []map[string]interface{}, tools []map[string]interface
 	toolsInjected := false
 	mode, forced := parseToolChoice(toolChoice)
 	if len(tools) > 0 && mode != "none" {
-		var defs []map[string]interface{}
+		var rawDefs []map[string]interface{}
 		for _, tool := range tools {
 			fn := tool
 			if t, ok := tool["type"].(string); ok && t == "function" {
@@ -82,19 +82,32 @@ func buildPrompt(messages []map[string]interface{}, tools []map[string]interface
 				}
 			}
 			name := getStr(fn, "name")
+			if name == "" {
+				name = getStr(tool, "name")
+			}
+			if name == "" {
+				continue
+			}
 			if forced != "" && name != forced {
 				continue // 指定了函数名，其余不进 prompt
 			}
-			defs = append(defs, map[string]interface{}{
+			rawDefs = append(rawDefs, map[string]interface{}{
 				"name":        name,
 				"description": getStr(fn, "description"),
 				"parameters":  fn["parameters"],
 			})
 		}
+		defs := stripBuiltinResearchToolDefs(rawDefs, forced)
 		if len(defs) > 0 {
 			// 紧凑格式：带缩进时几十个工具的定义能多出一倍体积，更容易超过 max_prompt_bytes
-			// 被转成附件（#109）。
+			// 被转成附件（#109）。当 MCP / coding agent 传进几十个工具且 schema 超过 10KB 时，
+			// 进一步压缩 JSON Schema 样板字段（保留参数名、类型、enum、union 与必填标记）。
 			defsJSON, _ := json.Marshal(defs)
+			if len(defs) >= 4 && len(defsJSON) > 10240 {
+				if compact := compactToolDefsJSON(defs); len(compact) > 0 && len(compact) < len(defsJSON) {
+					defsJSON = compact
+				}
+			}
 			rule := "Only use tool_call blocks when needed."
 			switch {
 			case forced != "":
@@ -123,7 +136,7 @@ func buildPrompt(messages []map[string]interface{}, tools []map[string]interface
 		content := contentToString(msg["content"])
 
 		switch role {
-		case "system":
+		case "system", "developer":
 			parts = append(parts, "[System instruction]: "+content)
 		case "assistant":
 			if tcs, ok := msg["tool_calls"].([]interface{}); ok && len(tcs) > 0 {
@@ -454,7 +467,7 @@ func parseToolCallsDiag(text string) (string, []ToolCall, string) {
 	var dropped string
 	var toolCalls []ToolCall
 	var clean strings.Builder
-	rest := text
+	rest := normalizeXMLToolCallFences(text)
 	for {
 		i := strings.Index(rest, toolFenceOpen)
 		if i < 0 {
@@ -475,6 +488,7 @@ func parseToolCallsDiag(text string) (string, []ToolCall, string) {
 			}
 			continue
 		}
+		raw = unwrapDeferredToolCall(raw)
 		name := toolCallName(raw)
 		if name == "" {
 			dropped = fmt.Sprintf("tool_call body %d bytes: no tool name", len(bodyText))
@@ -491,6 +505,309 @@ func parseToolCallsDiag(text string) (string, []ToolCall, string) {
 	}
 	clean.WriteString(rest)
 	return strings.TrimSpace(clean.String()), toolCalls, dropped
+}
+
+// builtinResearchToolNames lists provider-side search/browsing pseudo-tools that
+// coding agents (Codex, Claude Code, OpenAI Responses SDKs) sometimes declare
+// alongside real local tools. Leaving them in the prompt causes Gemini models to
+// emit non-executable pseudo-tool calls or drift into built-in web search instead
+// of calling the caller's actual workspace tools. Namespaced MCP tools (e.g.
+// "mcp__brave__web_search") contain separators and are never stripped.
+var builtinResearchToolNames = map[string]bool{
+	"google_search":           true,
+	"google_search_retrieval": true,
+	"googlesearch":            true,
+	"web_search":              true,
+	"web_search_preview":      true,
+	"web_search_20250305":     true,
+	"url_context":             true,
+	"deep_research":           true,
+}
+
+func isBuiltinResearchToolName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if n == "" || strings.ContainsAny(n, ".:/") || strings.Contains(n, "__") {
+		return false
+	}
+	n = strings.ReplaceAll(n, "-", "_")
+	return builtinResearchToolNames[n]
+}
+
+// stripBuiltinResearchToolDefs removes built-in research pseudo-tools only when
+// the caller also supplied at least one real executable tool and did not
+// explicitly force the research tool via tool_choice.
+func stripBuiltinResearchToolDefs(defs []map[string]interface{}, forced string) []map[string]interface{} {
+	if forced != "" || len(defs) <= 1 {
+		return defs
+	}
+	kept := make([]map[string]interface{}, 0, len(defs))
+	for _, d := range defs {
+		if isBuiltinResearchToolName(getStr(d, "name")) {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	if len(kept) == 0 {
+		return defs
+	}
+	return kept
+}
+
+// compactToolDefsJSON shrinks large MCP / OpenAI tool definition arrays (~70-80%)
+// by stripping JSON Schema boilerplate while keeping every tool's name, concise
+// description, parameter names, types, unions, enums, nested object keys, and
+// required (*) markers.
+func compactToolDefsJSON(defs []map[string]interface{}) []byte {
+	type compactTool struct {
+		Name        string            `json:"name"`
+		Description string            `json:"description,omitempty"`
+		Params      map[string]string `json:"params,omitempty"`
+	}
+	out := make([]compactTool, 0, len(defs))
+	for _, d := range defs {
+		ct := compactTool{
+			Name:        getStr(d, "name"),
+			Description: truncateCompactLine(getStr(d, "description"), 180),
+		}
+		if schema, ok := d["parameters"].(map[string]interface{}); ok {
+			reqSet := schemaRequiredSet(schema)
+			if props, ok := schema["properties"].(map[string]interface{}); ok && len(props) > 0 {
+				ct.Params = make(map[string]string, len(props))
+				keys := make([]string, 0, len(props))
+				for k := range props {
+					keys = append(keys, k)
+				}
+				slices.Sort(keys)
+				for _, k := range keys {
+					pMap, _ := props[k].(map[string]interface{})
+					spec := compactSchemaType(pMap, 0)
+					if reqSet[k] {
+						spec += "*"
+					}
+					if desc := truncateCompactLine(getStr(pMap, "description"), 80); desc != "" {
+						spec += " - " + desc
+					}
+					ct.Params[k] = spec
+				}
+			}
+		}
+		out = append(out, ct)
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+func schemaRequiredSet(schema map[string]interface{}) map[string]bool {
+	set := map[string]bool{}
+	switch req := schema["required"].(type) {
+	case []interface{}:
+		for _, v := range req {
+			if s, ok := v.(string); ok && s != "" {
+				set[s] = true
+			}
+		}
+	case []string:
+		for _, s := range req {
+			if s != "" {
+				set[s] = true
+			}
+		}
+	}
+	return set
+}
+
+func compactSchemaType(pMap map[string]interface{}, depth int) string {
+	if pMap == nil {
+		return "any"
+	}
+	pType := ""
+	switch tv := pMap["type"].(type) {
+	case string:
+		pType = tv
+	case []interface{}:
+		var parts []string
+		for _, v := range tv {
+			if s, ok := v.(string); ok && s != "null" && s != "" {
+				parts = append(parts, s)
+			}
+		}
+		pType = strings.Join(parts, "|")
+	}
+	if pType == "" {
+		for _, uKey := range []string{"anyOf", "oneOf"} {
+			if list, ok := pMap[uKey].([]interface{}); ok && len(list) > 0 {
+				var uTypes []string
+				seen := map[string]bool{}
+				for _, item := range list {
+					bm, ok := item.(map[string]interface{})
+					if !ok {
+						continue
+					}
+					bt := getStr(bm, "type")
+					if bt == "" || bt == "null" || seen[bt] {
+						continue
+					}
+					seen[bt] = true
+					uTypes = append(uTypes, bt)
+				}
+				if len(uTypes) > 0 {
+					pType = strings.Join(uTypes, "|")
+					break
+				}
+			}
+		}
+	}
+	if pType == "" {
+		if _, ok := pMap["properties"]; ok {
+			pType = "object"
+		} else if _, ok := pMap["items"]; ok {
+			pType = "array"
+		} else {
+			pType = "any"
+		}
+	}
+	if enumList, ok := pMap["enum"].([]interface{}); ok && len(enumList) > 0 {
+		limit := len(enumList)
+		if limit > 8 {
+			limit = 8
+		}
+		vals := make([]string, 0, limit+1)
+		for i := 0; i < limit; i++ {
+			vals = append(vals, truncateCompactLine(fmt.Sprintf("%v", enumList[i]), 24))
+		}
+		if len(enumList) > limit {
+			vals = append(vals, "...")
+		}
+		return fmt.Sprintf("%s[%s]", pType, strings.Join(vals, "|"))
+	}
+	if pType == "array" && depth < 2 {
+		if items, ok := pMap["items"].(map[string]interface{}); ok {
+			return fmt.Sprintf("array<%s>", compactSchemaType(items, depth+1))
+		}
+	}
+	if pType == "object" && depth < 2 {
+		if props, ok := pMap["properties"].(map[string]interface{}); ok && len(props) > 0 {
+			reqSet := schemaRequiredSet(pMap)
+			keys := make([]string, 0, len(props))
+			for k := range props {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			limit := len(keys)
+			if limit > 12 {
+				limit = 12
+			}
+			fields := make([]string, 0, limit+1)
+			for i := 0; i < limit; i++ {
+				k := keys[i]
+				label := k
+				if reqSet[k] {
+					label += "*"
+				}
+				if depth < 1 {
+					if sub, ok := props[k].(map[string]interface{}); ok {
+						if st := compactSchemaType(sub, depth+1); st != "" && st != "any" {
+							label += ":" + st
+						}
+					}
+				}
+				fields = append(fields, label)
+			}
+			if len(keys) > limit {
+				fields = append(fields, "...")
+			}
+			return "{" + strings.Join(fields, ",") + "}"
+		}
+	}
+	return pType
+}
+
+func truncateCompactLine(s string, maxRunes int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if maxRunes <= 0 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + "..."
+}
+
+// normalizeXMLToolCallFences converts <tool_call>{...}</tool_call> XML tags
+// emitted outside ```tool_call fences into standard ```tool_call fences so
+// Gemini models that drift into XML tool tags mid-session still parse cleanly.
+func normalizeXMLToolCallFences(text string) string {
+	const xmlOpen, xmlClose = "<tool_call>", "</tool_call>"
+	if !strings.Contains(text, xmlOpen) {
+		return text
+	}
+	var out strings.Builder
+	rest := text
+	for {
+		xmlIdx := strings.Index(rest, xmlOpen)
+		if xmlIdx < 0 {
+			out.WriteString(rest)
+			break
+		}
+		fenceIdx := strings.Index(rest, toolFenceOpen)
+		if fenceIdx >= 0 && fenceIdx < xmlIdx {
+			afterFence := rest[fenceIdx+len(toolFenceOpen):]
+			_, next, _ := toolFenceEnd(afterFence, true)
+			out.WriteString(rest[:fenceIdx+len(toolFenceOpen)+next])
+			rest = afterFence[next:]
+			continue
+		}
+		afterOpen := rest[xmlIdx+len(xmlOpen):]
+		closeIdx := strings.Index(afterOpen, xmlClose)
+		if closeIdx < 0 {
+			out.WriteString(rest)
+			break
+		}
+		body := strings.TrimSpace(afterOpen[:closeIdx])
+		out.WriteString(rest[:xmlIdx])
+		out.WriteString(toolFenceOpen + "\n" + body + "\n" + toolFenceClose)
+		rest = afterOpen[closeIdx+len(xmlClose):]
+	}
+	return out.String()
+}
+
+// unwrapDeferredToolCall unwraps MCP deferred-execution wrapper calls such as
+// {"name":"DeferExecuteTool","arguments":{"tool_name":"X","arguments":{...}}}
+// into a direct call to X when the model wraps an execution call instead of
+// invoking the target tool directly.
+func unwrapDeferredToolCall(raw map[string]interface{}) map[string]interface{} {
+	name := strings.ToLower(strings.TrimSpace(toolCallName(raw)))
+	if name != "deferexecutetool" && name != "defer_execute_tool" {
+		return raw
+	}
+	argsStr := toolCallArgs(raw)
+	var inner map[string]interface{}
+	if err := json.Unmarshal([]byte(argsStr), &inner); err != nil || inner == nil {
+		return raw
+	}
+	target := ""
+	for _, k := range []string{"tool_name", "name", "tool", "function_name"} {
+		if s := strings.TrimSpace(getStr(inner, k)); s != "" {
+			target = s
+			break
+		}
+	}
+	if target == "" {
+		return raw
+	}
+	unwrapped := map[string]interface{}{"name": target}
+	for _, ak := range toolCallArgKeys {
+		if v, exists := inner[ak]; exists {
+			unwrapped["arguments"] = v
+			return unwrapped
+		}
+	}
+	unwrapped["arguments"] = map[string]interface{}{}
+	return unwrapped
 }
 
 // decodeToolCallBody 解析围栏体。先严格解析；失败了才按 repairToolJSON 修一遍再解析一次，
