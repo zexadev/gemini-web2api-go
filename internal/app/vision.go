@@ -223,6 +223,13 @@ func decodeDataURL(src string, idx int) (pendingUpload, error) {
 // fetchImage 下载远程图片。走跟正式请求同一个出口：图从别的 IP 拉、对话从这个 IP 发，
 // 除了慢一点没别的好处，还多暴露一个出口。
 func fetchImage(src, proxyURL string, idx int) (pendingUpload, error) {
+	if proxyURL == "" {
+		resolved, _, err := resolveSecondaryProxy(0)
+		if err != nil {
+			return pendingUpload{}, fmt.Errorf("image %d: %w", idx, err)
+		}
+		proxyURL = resolved
+	}
 	var body []byte
 	var ctype string
 	if proxyURL != "" {

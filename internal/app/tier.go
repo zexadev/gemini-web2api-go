@@ -99,7 +99,11 @@ func accountQuotaReset(accountID int64) (time.Time, bool) {
 	if a == nil || a.Cookie == "" {
 		return time.Time{}, false
 	}
-	proxyURL := proxyURLByID(a.ProxyID)
+	proxyURL, _, err := resolveSecondaryProxy(a.ProxyID)
+	if err != nil {
+		logf("[strict_model] 账号 #%d 查用量无可用代理: %v", accountID, err)
+		return time.Time{}, false
+	}
 	xsrf, err := getXSRF(a.Cookie, a.AuthUser, proxyURL)
 	if err != nil || xsrf == "" {
 		logf("[strict_model] 账号 #%d 查用量拿不到 XSRF: %v", accountID, err)
@@ -183,7 +187,10 @@ func accountIsPaid(accountID, proxyID int64) bool {
 	if a == nil || a.Cookie == "" {
 		return false
 	}
-	proxyURL := proxyURLByID(proxyID)
+	proxyURL, _, err := resolveSecondaryProxy(proxyID)
+	if err != nil {
+		return false
+	}
 	xsrf, err := getXSRF(a.Cookie, a.AuthUser, proxyURL)
 	if err != nil {
 		return false

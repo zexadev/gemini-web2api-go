@@ -361,11 +361,47 @@ func handleAdminRequests(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func proxyView(p Proxy, now int64, cooldownMin int, boundAccounts int) map[string]interface{} {
+	circuitOpen := p.Enabled && p.FailCount >= proxyFailThreshold && !proxyUsable(p, now, cooldownMin)
+	var cooldownUntil int64
+	if circuitOpen && cooldownMin > 0 && p.LastUsed > 0 {
+		cooldownUntil = p.LastUsed + int64(cooldownMin)*60
+	}
+	return map[string]interface{}{
+		"id":              p.ID,
+		"name":            p.Name,
+		"url":             maskProxyURL(p.URL),
+		"has_credentials": proxyHasCredentials(p.URL),
+		"enabled":         p.Enabled,
+		"weight":          p.Weight,
+		"fail_count":      p.FailCount,
+		"last_used":       p.LastUsed,
+		"last_error":      redactProxySecrets(p.LastError),
+		"created_at":      p.CreatedAt,
+		"circuit_open":    circuitOpen,
+		"cooldown_until":  cooldownUntil,
+		"bound_accounts":  boundAccounts,
+	}
+}
+
 // /admin/api/proxies — GET list / POST create / PUT update / DELETE
 func handleAdminProxies(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case "GET":
-		writeJSON(w, 200, map[string]interface{}{"items": listProxies()})
+		proxies := listProxies()
+		now := time.Now().Unix()
+		cooldown := rtCfg().ProxyCooldownMin
+		boundCounts := map[int64]int{}
+		for _, a := range accountList() {
+			if a.ProxyID > 0 {
+				boundCounts[a.ProxyID]++
+			}
+		}
+		items := make([]map[string]interface{}, 0, len(proxies))
+		for _, p := range proxies {
+			items = append(items, proxyView(p, now, cooldown, boundCounts[p.ID]))
+		}
+		writeJSON(w, 200, map[string]interface{}{"items": items})
 	case "POST":
 		var p struct {
 			Name   string `json:"name"`
@@ -386,6 +422,86 @@ func handleAdminProxies(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 	}
+}
+
+// /admin/api/proxies/bulk — POST bulk import proxies from newline-delimited lines or JSON array.
+func handleAdminProxiesBulk(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Lines string `json:"lines"`
+		Items []struct {
+			Name   string `json:"name"`
+			URL    string `json:"url"`
+			Weight int    `json:"weight"`
+		} `json:"items"`
+	}
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "bad json"})
+		return
+	}
+	type entry struct {
+		Name   string
+		URL    string
+		Weight int
+	}
+	var entries []entry
+	for _, it := range req.Items {
+		entries = append(entries, entry{Name: strings.TrimSpace(it.Name), URL: strings.TrimSpace(it.URL), Weight: it.Weight})
+	}
+	if strings.TrimSpace(req.Lines) != "" {
+		for idx, rawLine := range strings.Split(req.Lines, "\n") {
+			line := strings.TrimSpace(rawLine)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			var name, rawURL string
+			weight := 1
+			if strings.Contains(line, "|") {
+				parts := strings.Split(line, "|")
+				name = strings.TrimSpace(parts[0])
+				if len(parts) > 1 {
+					rawURL = strings.TrimSpace(parts[1])
+				}
+				if len(parts) > 2 {
+					if w, err := strconv.Atoi(strings.TrimSpace(parts[2])); err == nil && w > 0 {
+						weight = w
+					}
+				}
+			} else {
+				rawURL = line
+				name = fmt.Sprintf("proxy-%d", idx+1)
+			}
+			if name == "" {
+				name = fmt.Sprintf("proxy-%d", idx+1)
+			}
+			entries = append(entries, entry{Name: name, URL: rawURL, Weight: weight})
+		}
+	}
+	created, skipped := 0, 0
+	var errs []string
+	for _, e := range entries {
+		if e.URL == "" {
+			continue
+		}
+		if poolHasProxyURL(e.URL) {
+			skipped++
+			continue
+		}
+		if _, err := proxyCreate(e.Name, e.URL, e.Weight); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %s", e.Name, redactProxySecrets(err.Error())))
+			continue
+		}
+		created++
+	}
+	writeJSON(w, 200, map[string]interface{}{
+		"created": created,
+		"skipped": skipped,
+		"errors":  errs,
+	})
 }
 
 // /admin/api/proxies/{id}/{action} — PATCH update / DELETE delete / POST reset / POST toggle
@@ -453,7 +569,7 @@ func handleAdminProxyItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := proxyUpdate(id, p.Name, p.URL, p.Enabled, p.Weight); err != nil {
-			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
@@ -562,9 +678,12 @@ func handleAdminTest(w http.ResponseWriter, r *http.Request) {
 	var proxyID int64
 	useDirect := false
 	if proxyIDStr == "" {
-		// 自动模式：仿照 acquireSlot 优先代理池里第一个 enabled
-		for _, p := range listProxies() {
-			if p.Enabled && p.FailCount < 5 {
+		// 自动模式：使用 proxyUsable（含冷却期）且无可用代理时遵循 fallback_direct
+		proxies := listProxies()
+		now := time.Now().Unix()
+		cooldown := rtCfg().ProxyCooldownMin
+		for _, p := range proxies {
+			if proxyUsable(p, now, cooldown) {
 				proxyURL = p.URL
 				proxyName = p.Name
 				proxyID = p.ID
@@ -572,6 +691,16 @@ func handleAdminTest(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if proxyURL == "" {
+			if len(proxies) > 0 && !rtCfg().FallbackDirect {
+				writeJSON(w, 200, map[string]interface{}{
+					"ok":         false,
+					"status":     "no_usable_proxy",
+					"proxy_id":   0,
+					"proxy_name": "无可用代理",
+					"diagnostic": "代理池里所有出口都已禁用或处于熔断冷却期，且未开启「无可用代理时退回直连」",
+				})
+				return
+			}
 			useDirect = true
 			proxyName = "直连"
 		}

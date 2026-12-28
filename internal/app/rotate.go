@@ -69,9 +69,9 @@ var rotateInitRe = regexp.MustCompile(`init\('([^']{4,64})'\s*,\s*([0-9.]+)\s*,[
 // rotateAccount 给一个账号做一次保活：先用哨兵刷 1PSIDTS；哨兵没在续这个号时再刷 SIDCC。
 // 返回服务端建议的下次间隔，以及这一轮实际刷新的 cookie 名。
 func rotateAccount(a CookieAccount) (time.Duration, []string, error) {
-	proxyURL := ""
-	if a.ProxyID > 0 {
-		proxyURL = proxyURLByID(a.ProxyID)
+	proxyURL, _, err := resolveSecondaryProxy(a.ProxyID)
+	if err != nil {
+		return defaultRotateInterval, nil, err
 	}
 
 	cookie := a.Cookie
