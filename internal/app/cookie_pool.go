@@ -197,6 +197,10 @@ func accountByID(id int64) *CookieAccount {
 // accountDelete 删除一条。
 func accountDelete(id int64) error {
 	_, err := getDB().Exec(`DELETE FROM accounts WHERE id=?`, id)
+	if err == nil {
+		clearCheckDead(id)
+		clearAccountDowngrades(id)
+	}
 	return err
 }
 

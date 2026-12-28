@@ -72,8 +72,14 @@ var pushIDRe = regexp.MustCompile(`"qKIAYe":"([^"]{4,400})"`)
 var pctxRe = regexp.MustCompile(`"Ylro7b":"([^"]{4,400})"`)
 
 // cookieKey 用 cookie 的短摘要当缓存键，避免把整串凭证塞进 map key。
+// cookieKey 用账号稳定身份（SAPISID + __Secure-1PSID）的短摘要当缓存键，
+// 避免每次 Set-Cookie 刷新 __Secure-1PSIDTS/__Secure-1PSIDCC 都导致 xsrfCache/tierCache 失效与无限增长。
 func cookieKey(cookie string) string {
-	sum := sha1.Sum([]byte(cookie))
+	basis := cookieIdentity(cookie)
+	if basis == "" {
+		basis = cookie
+	}
+	sum := sha1.Sum([]byte(basis))
 	return hex.EncodeToString(sum[:8])
 }
 
