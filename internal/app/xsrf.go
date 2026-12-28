@@ -64,12 +64,23 @@ var (
 	fetchPageTokensFn = fetchPageTokens
 )
 
-var snlm0eRe = regexp.MustCompile(`"SNlM0e":"([^"]{10,200})"`)
+// Gemini 页面按浏览器/账号语言返回不同文案。我们只依赖页面里的稳定 JSON 字段
+// (SNlM0e/qKIAYe/Ylro7b/cfb2h)，不依赖任何可见文案；同时所有页面和 API 请求都带
+// hl=en + Accept-Language: en，避免账号语言把页面切成别的语言。
+const geminiUILocale = "en"
+
+// geminiPageURL is the localized web-app page. Token fields are language-independent,
+// but forcing English keeps regexes, fixture diffs and error diagnostics stable.
+func geminiPageURL(authuser int) string {
+	return geminiBase(authuser) + "/app?hl=" + geminiUILocale
+}
+
+var snlm0eRe = regexp.MustCompile(`"SNlM0e"\s*:\s*"([^"]{10,200})"`)
 
 // 上传要的两个页面参数，跟 XSRF token 同页取，省一次页面请求。
-var pushIDRe = regexp.MustCompile(`"qKIAYe":"([^"]{4,400})"`)
+var pushIDRe = regexp.MustCompile(`"qKIAYe"\s*:\s*"([^"]{4,400})"`)
 
-var pctxRe = regexp.MustCompile(`"Ylro7b":"([^"]{4,400})"`)
+var pctxRe = regexp.MustCompile(`"Ylro7b"\s*:\s*"([^"]{4,400})"`)
 
 // cookieKey 用 cookie 的短摘要当缓存键，避免把整串凭证塞进 map key。
 func cookieKey(cookie string) string {
@@ -259,7 +270,7 @@ func appPageHeaders() map[string]string {
 // cookie 传空串就是匿名抓（页面照样返回，只是没有登录态字段）。
 // authuser>0 抓 /u/N/app，页面里的 token 才是第 N 个号的。
 func fetchAppPage(cookie string, authuser int, proxyURL string) ([]byte, error) {
-	pageURL := geminiBase(authuser) + "/app"
+	pageURL := geminiPageURL(authuser)
 	headers := appPageHeaders()
 	if cookie != "" {
 		headers["Cookie"] = cookie
@@ -355,18 +366,61 @@ func isXSRFError(raw string) bool {
 // 是登录态没了，跳 www.google.com/sorry/ 是出口被 Google 拦，跟 cookie 无关。
 // 只留 host+path：/sorry 的 query 里有长串 continue/q 参数，进日志和面板没用。
 // 文本仍以 "fetch /app: HTTP <code>" 开头，按子串判 "HTTP 302" 的地方不受影响。
+// appPageBlockKind classifies non-200 /app responses so account-level blocks
+// (suspended, consent-gated, region/Workspace unavailable) are distinguished
+// from expired login cookies and exit-IP blocks (/sorry, 429).
+type appPageBlockKind string
+
+const (
+	appPageBlockNone        appPageBlockKind = ""
+	appPageBlockLogin       appPageBlockKind = "login_required"
+	appPageBlockSuspended   appPageBlockKind = "account_suspended"
+	appPageBlockConsent     appPageBlockKind = "consent_required"
+	appPageBlockUnavailable appPageBlockKind = "gemini_unavailable"
+	appPageBlockExit        appPageBlockKind = "exit_blocked"
+)
+
+func classifyAppPageRedirect(status int, loc string) appPageBlockKind {
+	lower := strings.ToLower(loc)
+	if status == 429 || strings.HasPrefix(lower, "www.google.com/sorry") || strings.HasPrefix(lower, "google.com/sorry") {
+		return appPageBlockExit
+	}
+	if status < 300 || status >= 400 || lower == "" {
+		return appPageBlockNone
+	}
+	switch {
+	case strings.HasPrefix(lower, "consent.google.com"), strings.HasPrefix(lower, "consent.youtube.com"):
+		return appPageBlockConsent
+	case strings.HasPrefix(lower, "support.google.com/accounts/answer/40695"),
+		(strings.HasPrefix(lower, "accounts.google.com") &&
+			(strings.Contains(lower, "/disabled") || strings.Contains(lower, "/disabledaccount") || strings.Contains(lower, "/suspended"))):
+		return appPageBlockSuspended
+	case strings.HasPrefix(lower, "gemini.google.com/unavailable"),
+		strings.HasPrefix(lower, "gemini.google.com/unsupported"),
+		strings.HasPrefix(lower, "gemini.google.com/app/unavailable"),
+		strings.HasPrefix(lower, "gemini.google.com/faq"),
+		strings.HasPrefix(lower, "gds.google.com"):
+		return appPageBlockUnavailable
+	case strings.HasPrefix(lower, "accounts.google.com"):
+		return appPageBlockLogin
+	default:
+		return appPageBlockNone
+	}
+}
+
 type appPageStatusError struct {
 	Status   int
 	Location string // host+path，没有 Location 头时为空
 	// MissingOSID：跳的是登录页，且 cookie 里没有 OSID。2026-11-21 实测去掉 OSID
 	// 就 302 到 ServiceLogin?osid=1，带上就 200，所以这种组合直接点名缺 OSID。
 	MissingOSID bool
+	BlockKind   appPageBlockKind
 }
 
 // appPageError 在 newAppPageStatusError 之上补 MissingOSID 判断（要看 cookie）。
 func appPageError(status int, location, cookie string) *appPageStatusError {
 	e := newAppPageStatusError(status, location)
-	e.MissingOSID = cookie != "" && strings.HasPrefix(e.Location, "accounts.google.com") &&
+	e.MissingOSID = cookie != "" && e.BlockKind == appPageBlockLogin &&
 		!hasCookieName(cookie, "OSID")
 	return e
 }
@@ -380,12 +434,21 @@ func newAppPageStatusError(status int, location string) *appPageStatusError {
 			e.Location = location
 		}
 	}
+	e.BlockKind = classifyAppPageRedirect(status, e.Location)
 	return e
 }
 
 func (e *appPageStatusError) Error() string {
 	if e.MissingOSID {
 		return fmt.Sprintf("fetch /app: HTTP %d -> %s (cookie 缺 OSID)", e.Status, e.Location)
+	}
+	switch e.BlockKind {
+	case appPageBlockSuspended:
+		return fmt.Sprintf("fetch /app: HTTP %d -> %s (account suspended)", e.Status, e.Location)
+	case appPageBlockConsent:
+		return fmt.Sprintf("fetch /app: HTTP %d -> %s (consent required)", e.Status, e.Location)
+	case appPageBlockUnavailable:
+		return fmt.Sprintf("fetch /app: HTTP %d -> %s (Gemini unavailable for account/region)", e.Status, e.Location)
 	}
 	if e.Location != "" {
 		return fmt.Sprintf("fetch /app: HTTP %d -> %s", e.Status, e.Location)

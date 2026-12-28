@@ -206,6 +206,9 @@ func accountSetStatus(id int64, status string) error {
 		return fmt.Errorf("非法状态 %q", status)
 	}
 	_, err := getDB().Exec(`UPDATE accounts SET status=? WHERE id=?`, status, id)
+	if err == nil && status == "enabled" {
+		clearAccountBlocked(id)
+	}
 	return err
 }
 
@@ -449,6 +452,28 @@ type cookieJSONEntry struct {
 // cookieTargetHost 是这些 cookie 最终要发往的主机，用来按 domain 过滤导出文件。
 const cookieTargetHost = "gemini.google.com"
 
+// sensitiveCookieDomains are bearer-credential stores that must never be copied into
+// the Gemini cookie pool, even if a browser export/extension includes them by mistake.
+// The Gemini/host filter already drops them; this is an explicit defense-in-depth list.
+var sensitiveCookieDomains = []string{
+	"1password.com", "1passwordusercontent.com", "agilebits.com",
+	"bitwarden.com", "lastpass.com", "dashlane.com", "keepersecurity.com",
+	"proton.me", "protonmail.com", "keepass.info",
+}
+
+func isSensitiveCookieDomain(domain string) bool {
+	d := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(domain), "."))
+	if d == "" {
+		return false
+	}
+	for _, blocked := range sensitiveCookieDomains {
+		if d == blocked || strings.HasSuffix(d, "."+blocked) {
+			return true
+		}
+	}
+	return false
+}
+
 // cookieDomainMatches 按 RFC 6265 的 domain-match 规则判断这条 cookie 浏览器会不会发给
 // gemini.google.com。导出"全部 cookie"时会混进 youtube.com、accounts.google.com 之类的，
 // 那些不该进串里——尤其 accounts.google.com 也有一个 OSID，混进来会顶掉真正的那个。
@@ -474,7 +499,7 @@ func joinCookieEntries(arr []cookieJSONEntry, who string) (string, bool) {
 	for _, e := range arr {
 		name := strings.TrimSpace(e.Name)
 		val := strings.TrimSpace(e.Value)
-		if name == "" || val == "" || !cookieDomainMatches(e.Domain) {
+		if name == "" || val == "" || isSensitiveCookieDomain(e.Domain) || !cookieDomainMatches(e.Domain) {
 			continue
 		}
 		dl := len(strings.TrimPrefix(strings.TrimSpace(e.Domain), "."))
@@ -599,6 +624,7 @@ func markAccountResult(id int64, ok bool, errStr string) {
 		return
 	}
 	if ok {
+		clearAccountBlocked(id)
 		_, _ = getDB().Exec(
 			`UPDATE accounts SET last_ok_at=?, fail_count=0, last_error='' WHERE id=?`,
 			time.Now().Unix(), id)
@@ -775,6 +801,17 @@ func checkAccountCookie(a CookieAccount) CookieCheck {
 
 // explainCookieFailure 把底层错误翻成运维看得懂的结论。
 func explainCookieFailure(err error) string {
+	var se *appPageStatusError
+	if errors.As(err, &se) {
+		switch se.BlockKind {
+		case appPageBlockSuspended:
+			return "账号被封禁或停用：Google 将 /app 重定向至账号停用页（" + se.Location + "）"
+		case appPageBlockConsent:
+			return "账号需要确认隐私/条款：请先在浏览器打开 gemini.google.com 完成同意页（" + se.Location + "）"
+		case appPageBlockUnavailable:
+			return "该账号或当前地区不可用 Gemini：可能受地区/年龄或 Workspace 管理员策略限制（" + se.Location + "）"
+		}
+	}
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "no SNlM0e"):
@@ -906,6 +943,13 @@ func markXSRFFailure(id int64, err error) {
 		return
 	}
 	if xsrfErrBlamesCookie(err) {
+		var se *appPageStatusError
+		if errors.As(err, &se) {
+			switch se.BlockKind {
+			case appPageBlockSuspended, appPageBlockConsent, appPageBlockUnavailable:
+				markAccountBlocked(id, string(se.BlockKind), se.Error(), accountBlockCooldown)
+			}
+		}
 		markAccountResult(id, false, err.Error())
 	}
 }
@@ -931,7 +975,7 @@ func loginRedirectWhileAlive(id int64, err error) bool {
 	if !errors.As(err, &se) || se.MissingOSID {
 		return false
 	}
-	if se.Status < 300 || se.Status >= 400 || !strings.HasPrefix(se.Location, "accounts.google.com") {
+	if se.BlockKind != appPageBlockLogin {
 		return false
 	}
 	return sessionProvenAlive(id)
@@ -940,9 +984,10 @@ func loginRedirectWhileAlive(id int64, err error) bool {
 // xsrfErrBlamesCookie 判断取 XSRF（抓 /app）失败是不是 cookie 的错。
 //
 // 只有这几种算：页面打开了但没有 SNlM0e（被当匿名）、401/403、3xx 跳到
-// accounts.google.com（登录页）。网络层错误（EOF、超时、代理连不上）、跳
-// /sorry、429、5xx 都是出口或上游的问题，算进 fail_count 会让好号在断网或
-// 代理抖动时连续 3 次被自动停用。
+// accounts.google.com（登录页或账号停用）、consent.google.com（同意页）、
+// gemini.google.com/unavailable（账号或地区不可用）。网络层错误（EOF、超时、
+// 代理连不上）、跳 /sorry、429、5xx 都是出口或上游的问题，算进 fail_count 会让
+// 好号在断网或代理抖动时连续 3 次被自动停用。
 func xsrfErrBlamesCookie(err error) bool {
 	if err == nil {
 		return false
@@ -957,8 +1002,11 @@ func xsrfErrBlamesCookie(err error) bool {
 	switch {
 	case se.Status == 401 || se.Status == 403:
 		return true
-	case se.Status >= 300 && se.Status < 400:
-		return strings.HasPrefix(se.Location, "accounts.google.com")
+	case se.BlockKind == appPageBlockLogin ||
+		se.BlockKind == appPageBlockSuspended ||
+		se.BlockKind == appPageBlockConsent ||
+		se.BlockKind == appPageBlockUnavailable:
+		return true
 	}
 	return false
 }
@@ -1068,6 +1116,7 @@ func accountSync(label string, authuser int, cookie string) (accountSyncResult, 
 		c, status, hit.ID); err != nil {
 		return accountSyncResult{}, err
 	}
+	clearAccountBlocked(hit.ID)
 	if reenable {
 		logf("[cookie] 账号 #%d 收到新 cookie，已从自动停用中恢复", hit.ID)
 	}

@@ -121,7 +121,7 @@ CREATE INDEX IF NOT EXISTS idx_accounts_pick ON accounts(status, last_used_at);
 
 func getDB() *dbx {
 	dbOnce.Do(func() {
-		var driver, connStr, sqliteDir string
+		var driver, connStr, sqliteDir, sqlitePath string
 		if dsnEnv := strings.TrimSpace(os.Getenv("SQL_DSN")); dsnEnv != "" {
 			curDialect, driver, connStr = detectDSN(dsnEnv)
 		} else {
@@ -131,8 +131,9 @@ func getDB() *dbx {
 			if path == "" {
 				path = "./data/gemini.db"
 			}
+			sqlitePath = path
 			sqliteDir = filepath.Dir(path)
-			if err := os.MkdirAll(sqliteDir, 0o755); err != nil {
+			if err := os.MkdirAll(sqliteDir, 0o700); err != nil {
 				fmt.Fprintf(os.Stderr, "[db] 建目录 %s 失败: %v\n%s", sqliteDir, err, dbPermHint(sqliteDir))
 				os.Exit(1)
 			}
@@ -176,6 +177,11 @@ func getDB() *dbx {
 		_, _ = conn.Exec(`ALTER TABLE accounts ADD COLUMN authuser INTEGER NOT NULL DEFAULT 0`)
 		db = conn
 		dbw = &dbx{conn}
+		if curDialect == dialectSQLite && sqlitePath != "" {
+			for _, p := range []string{sqlitePath, sqlitePath + "-wal", sqlitePath + "-shm"} {
+				_ = os.Chmod(p, 0o600)
+			}
+		}
 		logf("[db] opened dialect=%d driver=%s", curDialect, driver)
 	})
 	return dbw

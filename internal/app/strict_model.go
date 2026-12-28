@@ -114,6 +114,10 @@ func pickAccountForModel(mc ModelConfig, exclude map[int64]bool) (*CookieAccount
 	for id := range exclude {
 		skip[id] = true
 	}
+	blocked := blockedAccounts()
+	for id := range blocked {
+		skip[id] = true
+	}
 	var soonest time.Duration
 	if rtCfg().StrictModel && mc.Upstream != "" {
 		var cooling map[int64]bool
@@ -126,6 +130,9 @@ func pickAccountForModel(mc ModelConfig, exclude map[int64]bool) (*CookieAccount
 		return a, skip, nil
 	}
 	if len(skip) > 0 && hasCookie() {
+		if soonest == 0 && len(blocked) > 0 && len(blocked) == len(skip) {
+			return nil, skip, errAccountNoGemini
+		}
 		return nil, skip, &ModelDowngradedError{Requested: mc.Upstream, RetryAfter: soonest}
 	}
 	return nil, skip, nil
@@ -140,6 +147,12 @@ func retryOnAnotherAccount(res *StreamResult, err error, mc ModelConfig, exclude
 		exclude[res.AccountID] = true
 		logf("[context] 账号 #%d 是免费号，正文约 %d token 超过它的上限，换号", res.AccountID, ptl.Tokens)
 		return true
+	}
+	// 账号级不可用（BardErrorInfo 1061）：隔离当前号并换号重试。
+	if errors.Is(err, errAccountNoGemini) && res != nil && res.AccountID > 0 && mc.PinAccountID == 0 {
+		exclude[res.AccountID] = true
+		logf("[account] 账号 #%d 不可用（BardErrorInfo 1061），换号重试", res.AccountID)
+		return res.Emitted == "" && res.EmittedReasoning == ""
 	}
 	var mde *ModelDowngradedError
 	if !errors.As(err, &mde) || mde.AccountID == 0 {
