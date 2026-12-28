@@ -49,6 +49,20 @@ var quotaResetFn = accountQuotaReset
 // 冷却到重置时间之后再多等一会，免得刚好卡在重置那一秒又被降级。
 const quotaResetMargin = time.Minute
 
+// clearAccountDowngrades 清理被删账号在内存里的降级冷却记录。
+func clearAccountDowngrades(accountID int64) {
+	if accountID <= 0 {
+		return
+	}
+	downgradeMu.Lock()
+	for k := range downgradeUntil {
+		if k.accountID == accountID {
+			delete(downgradeUntil, k)
+		}
+	}
+	downgradeMu.Unlock()
+}
+
 // markDowngraded 先按 strict_model_cooldown_min 冷却，再异步查一次用量（jSf9Qc）：
 // 有额度桶用完时改成冷却到它的重置时间（5 小时桶可能早于固定值，每周桶可能晚得多）；
 // 没用完或查不到就维持固定值。降级时额度还有剩余的不放宽——号没有这个档位时（免费号

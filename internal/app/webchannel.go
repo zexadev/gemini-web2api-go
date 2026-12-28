@@ -422,9 +422,22 @@ func doWebChannelRequest(r wcRequest, proxyURL string, onLine func(string) error
 	var setCookie []string
 	var setCookieMu sync.Mutex
 	keepCookies := func(sc []string) {
+		if len(sc) == 0 {
+			return
+		}
 		setCookieMu.Lock()
 		setCookie = append(setCookie, sc...)
 		setCookieMu.Unlock()
+	}
+	snapshotCookies := func() []string {
+		setCookieMu.Lock()
+		defer setCookieMu.Unlock()
+		if len(setCookie) == 0 {
+			return nil
+		}
+		out := make([]string, len(setCookie))
+		copy(out, setCookie)
+		return out
 	}
 
 	// 1) 握手
@@ -440,7 +453,7 @@ func doWebChannelRequest(r wcRequest, proxyURL string, onLine func(string) error
 	hsBody, _ := io.ReadAll(io.LimitReader(hs.body, 1<<20))
 	hs.body.Close()
 	if hs.status != 200 {
-		return hs.status, hsBody, 0, setCookie, nil
+		return hs.status, hsBody, 0, snapshotCookies(), nil
 	}
 	var sid string
 	_ = wcReadFrames(strings.NewReader(string(hsBody)), func(it wcItem) bool {
@@ -453,7 +466,7 @@ func doWebChannelRequest(r wcRequest, proxyURL string, onLine func(string) error
 	})
 	gsid := hs.sessionID
 	if sid == "" || gsid == "" {
-		return 502, []byte("processSession 握手没拿到会话: " + truncate(string(hsBody), 200)), 0, setCookie, nil
+		return 502, []byte("processSession 握手没拿到会话: " + truncate(string(hsBody), 200)), 0, snapshotCookies(), nil
 	}
 	sess := fmt.Sprintf("gsessionid=%s&SID=%s", url.QueryEscape(gsid), url.QueryEscape(sid))
 
@@ -577,21 +590,21 @@ func doWebChannelRequest(r wcRequest, proxyURL string, onLine func(string) error
 			if !ok {
 				select {
 				case e := <-getErr:
-					return 0, []byte(raw.String()), ttfbOr(ttfb, sendAt), setCookie, e
+					return 0, []byte(raw.String()), ttfbOr(ttfb, sendAt), snapshotCookies(), e
 				default:
 				}
 				if ctx.Err() != nil {
-					return 0, []byte(raw.String()), ttfbOr(ttfb, sendAt), setCookie,
+					return 0, []byte(raw.String()), ttfbOr(ttfb, sendAt), snapshotCookies(),
 						fmt.Errorf("processSession 超时（%s）: %w", timeout, errUpstreamTimeout)
 				}
-				return 200, []byte(raw.String()), ttfbOr(ttfb, sendAt), setCookie, nil
+				return 200, []byte(raw.String()), ttfbOr(ttfb, sendAt), snapshotCookies(), nil
 			}
 			if ev.Err != nil {
-				return ev.Err.httpStatus(), []byte(ev.Err.Error()), ttfbOr(ttfb, sendAt), setCookie, nil
+				return ev.Err.httpStatus(), []byte(ev.Err.Error()), ttfbOr(ttfb, sendAt), snapshotCookies(), nil
 			}
 			if ev.Ack && !promptSent {
 				if err := sendPrompt(); err != nil {
-					return 0, nil, 0, setCookie, err
+					return 0, nil, 0, snapshotCookies(), err
 				}
 			}
 			if ev.Line != "" {
@@ -602,7 +615,7 @@ func doWebChannelRequest(r wcRequest, proxyURL string, onLine func(string) error
 				raw.WriteByte('\n')
 				if onLine != nil {
 					if err := onLine(ev.Line); err != nil {
-						return 200, []byte(raw.String()), ttfb, setCookie, err
+						return 200, []byte(raw.String()), ttfb, snapshotCookies(), err
 					}
 				}
 			}
@@ -612,10 +625,10 @@ func doWebChannelRequest(r wcRequest, proxyURL string, onLine func(string) error
 				go func() { _ = post(2, ofs2) }()
 			}
 			if ev.End {
-				return 200, []byte(raw.String()), ttfbOr(ttfb, sendAt), setCookie, nil
+				return 200, []byte(raw.String()), ttfbOr(ttfb, sendAt), snapshotCookies(), nil
 			}
 		case <-ctx.Done():
-			return 0, []byte(raw.String()), ttfbOr(ttfb, sendAt), setCookie,
+			return 0, []byte(raw.String()), ttfbOr(ttfb, sendAt), snapshotCookies(),
 				fmt.Errorf("processSession 超时（%s）: %w", timeout, errUpstreamTimeout)
 		}
 	}
