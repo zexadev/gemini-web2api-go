@@ -1727,7 +1727,7 @@ async function runTest() {
     `;
     if (LANG === 'en') translateTree(box, true);
   } catch (e) {
-    box.innerHTML = `<div class="err">${t('测试请求失败：' + e.message)}</div>`;
+    box.innerHTML = `<div class="err">${escapeHtml(t('测试请求失败：') + (e && e.message ? e.message : String(e)))}</div>`;
   }
 }
 
@@ -1940,7 +1940,7 @@ async function switchPage(name, force = false) {
     html = await pages[name]();
   } catch (e) {
     clearTimeout(slow);
-    if (seq === pageSeq) main.innerHTML = '<div class="empty">' + e.message + '</div>';
+    if (seq === pageSeq) main.innerHTML = '<div class="empty">' + escapeHtml(e && e.message ? e.message : String(e)) + '</div>';
     return;
   }
   clearTimeout(slow);

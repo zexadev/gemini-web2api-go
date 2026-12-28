@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -89,11 +90,44 @@ func handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+func sameOriginRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	for _, h := range []string{r.Header.Get("Origin"), r.Header.Get("Referer")} {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		u, err := url.Parse(h)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		return strings.EqualFold(u.Host, r.Host)
+	}
+	return true
+}
+
 func handleAdminLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if _, err := r.Cookie(sessionCookieName); err == nil && !sameOriginRequest(r) {
+		writeJSON(w, 403, map[string]string{"error": "cross-origin request rejected"})
+		return
+	}
 	if c, err := r.Cookie(sessionCookieName); err == nil {
 		_, _ = getDB().Exec(`DELETE FROM sessions WHERE token=?`, c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: "", Path: "/", MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
