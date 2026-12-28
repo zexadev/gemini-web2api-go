@@ -21,6 +21,13 @@ func generateImageToolDef() map[string]interface{} {
 		"description": "Generate an image with Google Gemini (Nano Banana). Optionally pass " +
 			"reference images to edit or restyle. The image is attached to the result; " +
 			"don't repeat or re-describe it.",
+		"annotations": map[string]interface{}{
+			"title":           "Generate Image (Nano Banana)",
+			"readOnlyHint":    false,
+			"destructiveHint": false,
+			"idempotentHint":  false,
+			"openWorldHint":   false,
+		},
 		"inputSchema": map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -33,6 +40,16 @@ func generateImageToolDef() map[string]interface{} {
 					"items":       map[string]interface{}{"type": "string"},
 					"description": "Optional reference images: data: URLs or http(s) links.",
 				},
+				"aspect_ratio": map[string]interface{}{
+					"type":        "string",
+					"enum":        []interface{}{"1:1", "16:9", "9:16", "4:3", "3:4"},
+					"description": "Optional native aspect ratio.",
+				},
+				"resolution": map[string]interface{}{
+					"type":        "string",
+					"enum":        []interface{}{"1K", "2K"},
+					"description": "Optional native output resolution (1K or 2K).",
+				},
 			},
 			"required": []interface{}{"prompt"},
 		},
@@ -44,12 +61,24 @@ func generateMusicToolDef() map[string]interface{} {
 		"name": "generate_music",
 		"description": "Generate a ~30 second music clip with Google Gemini (Lyria). " +
 			"The audio is attached to the result.",
+		"annotations": map[string]interface{}{
+			"title":           "Generate Music (Lyria)",
+			"readOnlyHint":    false,
+			"destructiveHint": false,
+			"idempotentHint":  false,
+			"openWorldHint":   false,
+		},
 		"inputSchema": map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
 				"prompt": map[string]interface{}{
 					"type":        "string",
 					"description": "Style, mood, instruments, tempo, and so on.",
+				},
+				"vocal_mode": map[string]interface{}{
+					"type":        "string",
+					"enum":        []interface{}{"instrumental", "vocals"},
+					"description": "Optional native vocal mode (instrumental or vocals).",
 				},
 			},
 			"required": []interface{}{"prompt"},
@@ -58,11 +87,18 @@ func generateMusicToolDef() map[string]interface{} {
 }
 
 // mcpGenerateMedia 用媒体模型生成一次，返回 MCP 工具结果。
-func mcpGenerateMedia(model, prompt string, refs []string) (map[string]interface{}, error) {
+func mcpGenerateMedia(model, prompt string, refs []string, args map[string]interface{}) (map[string]interface{}, error) {
 	_, mc, err := resolveModel(model)
 	if err != nil {
 		return nil, err
 	}
+	applyImageCompanion(&mc, imageCompanionOpts{
+		Size:    getStr(args, "aspect_ratio"),
+		Quality: getStr(args, "resolution"),
+	})
+	applyMusicCompanion(&mc, musicCompanionOpts{
+		VocalMode: getStr(args, "vocal_mode"),
+	})
 	var images []pendingUpload
 	for i, src := range refs {
 		img, err := materializeImage(src, "", i+1)
@@ -124,6 +160,13 @@ func createVideoTaskToolDef() map[string]interface{} {
 		"name": "create_video_task",
 		"description": "Start generating a video with Google Gemini (Veo). Takes one to several " +
 			"minutes; returns a task id to poll with get_video_status. Needs a paid account.",
+		"annotations": map[string]interface{}{
+			"title":           "Create Video Task (Veo)",
+			"readOnlyHint":    false,
+			"destructiveHint": false,
+			"idempotentHint":  false,
+			"openWorldHint":   false,
+		},
 		"inputSchema": map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -151,6 +194,13 @@ func getVideoStatusToolDef() map[string]interface{} {
 		"name": "get_video_status",
 		"description": "Check a video task from create_video_task. When completed, set " +
 			"include_video to get the MP4 attached (several MB).",
+		"annotations": map[string]interface{}{
+			"title":           "Get Video Task Status",
+			"readOnlyHint":    true,
+			"destructiveHint": false,
+			"idempotentHint":  true,
+			"openWorldHint":   false,
+		},
 		"inputSchema": map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{

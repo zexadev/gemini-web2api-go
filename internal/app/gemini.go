@@ -113,6 +113,12 @@ type ModelConfig struct {
 	// ToolOption 是工具的选项编号，发在 inner[55]=[[ToolOption]]（编号取自 otAQ7b 的选项组，
 	// 2026-12-15 抓包）：生图工具 14 下 64=GIF（toolOptionGIF）。视频的画幅仍走 VideoAspect。
 	ToolOption int
+	// ToolOptions carries one or more companion option IDs in inner[55] = [[id1, id2, ...]]
+	// (e.g. Image aspect/resolution/format or Music duration/vocal/genre).
+	ToolOptions []int
+	// MediaCompanion carries the matching inner[0][9][6] media parameter tuple required by
+	// BardChatUi alongside inner[55] (index 1 for Image, index 2 for Music).
+	MediaCompanion []interface{}
 	// PinAccountID forces the request onto one cookie-pool account (no fallback to
 	// others). Required to continue a conversation, which lives in that account.
 	PinAccountID int64
@@ -925,6 +931,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	} else {
 		inner[0] = []interface{}{prompt, 0, nil, nil, nil, nil, 0}
 	}
+	if len(mc.MediaCompanion) > 0 {
+		content0 := inner[0].([]interface{})
+		inner[0] = append(content0, nil, nil, []interface{}{nil, nil, nil, nil, nil, nil, mc.MediaCompanion})
+	}
 	inner[1] = []interface{}{"en"}
 	inner[2] = []interface{}{"", "", "", nil, nil, nil, nil, nil, nil, ""}
 	inner[6] = []interface{}{0}
@@ -982,6 +992,12 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			aspect = 17
 		}
 		inner[55] = []interface{}{[]interface{}{aspect}}
+	} else if len(mc.ToolOptions) > 0 {
+		opts := make([]interface{}, len(mc.ToolOptions))
+		for i, id := range mc.ToolOptions {
+			opts[i] = id
+		}
+		inner[55] = []interface{}{opts}
 	} else if mc.ToolOption > 0 {
 		inner[55] = []interface{}{[]interface{}{mc.ToolOption}}
 	}
