@@ -1,9 +1,13 @@
 package app
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -84,8 +88,76 @@ func getTLSClient() tls_client.HttpClient {
 		fmt.Fprintf(os.Stderr, "[client] tls-client init failed: %v\n", err)
 		os.Exit(1)
 	}
-	clientCache[key] = client
-	return client
+	wrapped := &autoResetTLSClient{
+		HttpClient: client,
+		key:        key,
+	}
+	clientCache[key] = wrapped
+	return wrapped
+}
+
+// autoResetTLSClient wraps a cached direct tls-client and evicts it on
+// transport timeouts / half-open connection errors (e.g. after host sleep/resume,
+// upstream #182) so retries establish a fresh TLS/HTTP2 session instead of
+// reusing a dead connection for minutes.
+type autoResetTLSClient struct {
+	tls_client.HttpClient
+	key string
+}
+
+func (c *autoResetTLSClient) Do(req *fhttp.Request) (*fhttp.Response, error) {
+	resp, err := c.HttpClient.Do(req)
+	if err != nil {
+		var ctx context.Context
+		if req != nil {
+			ctx = req.Context()
+		}
+		if shouldResetTLSClient(ctx, err) {
+			resetTLSClient(c.key, c)
+		}
+	}
+	return resp, err
+}
+
+func shouldResetTLSClient(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	// Caller-initiated cancellation is normal and does not indicate a dead pool.
+	if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "deadline exceeded") ||
+		strings.Contains(msg, "client.timeout") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "unexpected eof") ||
+		strings.Contains(msg, "http2: client connection lost")
+}
+
+func resetTLSClient(key string, target tls_client.HttpClient) {
+	if target == nil {
+		return
+	}
+	evicted := false
+	clientCacheMu.Lock()
+	if cur, ok := clientCache[key]; ok && cur == target {
+		delete(clientCache, key)
+		evicted = true
+	}
+	clientCacheMu.Unlock()
+	if evicted {
+		target.CloseIdleConnections()
+		logf("[client] evicted stale direct tls-client (%s) after transport timeout/error", key)
+	}
 }
 
 // ─── Stdlib HTTP client for proxied requests ─────────────────────────────────
