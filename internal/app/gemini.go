@@ -1022,6 +1022,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	// cookie 健康度只认 401/403，别的状态不算 cookie 的错，见 markCookieByStatus。
 	lastStatus := 0
 	xsrfRetried := false // XSRF 自愈只做一次，避免死循环
+	blRetried := false   // bl= 前端构建号过期（400/405）时同步重抓一次
 	t0 := time.Now()
 
 	tracker := &deltaTracker{}
@@ -1128,6 +1129,18 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 					setAuthUserHeaders(geminiHeaders, authUser)
 					geminiHeaders["x-goog-ext-525001261-jspb"] = modelHeader
 					geminiHeaders["x-goog-ext-525005358-jspb"] = sessionHeader
+					attempt--
+					continue
+				}
+			}
+			// 前端发布新版本后旧 bl= 可能回 405（或非 XSRF 的 400）：同步重抓 /app 的 cfb2h 再试一次。
+			if (statusCode == 405 || statusCode == 400) && !blRetried && rtCfg().GeminiBLAuto && tracker.emitted == "" && rtracker.emitted == "" {
+				blRetried = true
+				oldBL := currentBL(proxyURL)
+				newBL := refreshBLSync(proxyURL)
+				if newBL != "" && newBL != oldBL {
+					endpoint = fmt.Sprintf("%s/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?bl=%s&hl=en&_reqid=%d&rt=c",
+						geminiBase(authUser), newBL, reqid)
 					attempt--
 					continue
 				}
