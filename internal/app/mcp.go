@@ -161,7 +161,7 @@ func dispatchMCP(req *rpcRequest) *rpcResponse {
 			if p.Name == "generate_music" {
 				model, refs = "gemini-music", nil
 			}
-			result, err := mcpGenerateMedia(model, prompt, refs)
+			result, err := mcpGenerateMedia(model, prompt, refs, p.Arguments)
 			if err != nil {
 				return ok(toolTextError("生成失败: " + err.Error()))
 			}
@@ -198,6 +198,13 @@ func webSearchToolDef() map[string]interface{} {
 		"description": "Search the web via Google Gemini and return a synthesized answer " +
 			"with source links. Use for current events, facts, or anything needing " +
 			"up-to-date information from the internet.",
+		"annotations": map[string]interface{}{
+			"title":           "Gemini Web Search",
+			"readOnlyHint":    true,
+			"destructiveHint": false,
+			"idempotentHint":  false,
+			"openWorldHint":   true,
+		},
 		"inputSchema": map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
