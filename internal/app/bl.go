@@ -24,7 +24,7 @@ var (
 // bl 变化的粒度是天，隔几小时看一眼足够。
 const blTTL = 6 * time.Hour
 
-var cfb2hRe = regexp.MustCompile(`"cfb2h":"([^"]{10,120})"`)
+var cfb2hRe = regexp.MustCompile(`"cfb2h"\s*:\s*"([^"]{10,120})"`)
 
 // blValueRe 卡住形状：boq_<服务名>_<8位日期>.<2位>_p<数字>。
 // 页面上的 cfb2h 理论上就是这个格式，但它是外部输入，直接拿去拼 URL 等于让
@@ -100,4 +100,41 @@ func refreshBL(proxyURL string) {
 	if changed {
 		logf("[bl] 更新为 %s（配置里钉的是 %s）", got, rtCfg().GeminiBL)
 	}
+}
+
+// refreshBLSync synchronously refreshes cfb2h when upstream rejects a stale bl
+// with HTTP 405, returning the newly fetched bl (or current fallback).
+func refreshBLSync(proxyURL string) string {
+	if !rtCfg().GeminiBLAuto {
+		return rtCfg().GeminiBL
+	}
+	blMu.Lock()
+	if blFetching {
+		blMu.Unlock()
+		// Wait briefly for in-flight refresh to finish.
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+			blMu.RLock()
+			done := !blFetching
+			val := blFetched
+			blMu.RUnlock()
+			if done && val != "" {
+				return val
+			}
+		}
+		return currentBL(proxyURL)
+	}
+	blFetching = true
+	blMu.Unlock()
+
+	refreshBL(proxyURL)
+
+	blMu.RLock()
+	val := blFetched
+	blMu.RUnlock()
+	if val != "" {
+		return val
+	}
+	return rtCfg().GeminiBL
 }

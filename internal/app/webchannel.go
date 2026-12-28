@@ -62,14 +62,15 @@ const wcPromptGap = 500 * time.Millisecond
 
 // wcRequest 是一次新协议请求需要的全部输入。
 type wcRequest struct {
-	Inner    []interface{} // ofs=0 发的 inner，正文槽留空
-	Prompt   string        // ofs=1 发的正文
-	HexID    string
-	Mode     int
-	Think    int
-	Cookie   string
-	SAPISID  string
-	AuthUser int
+	Inner       []interface{} // ofs=0 发的 inner，正文槽留空
+	Prompt      string        // ofs=1 发的正文
+	HexID       string
+	Mode        int
+	Think       int
+	Cookie      string
+	SAPISID     string
+	AuthUser    int
+	ServerToken string // 页面 WIZ 里的 PI9W0b（X-Server-Token），存在时一并附上
 }
 
 // wcStatusError 是服务端在下行帧里给的错误（{"__sm__":{"status":…}}）。
@@ -96,39 +97,70 @@ func (e *wcStatusError) httpStatus() int {
 
 // --- API key ---
 
-// 页面 WIZ 里的 d2zJAe。跟登录态无关（匿名页和登录页是同一个），按出口缓存不必要，全局一份。
-var wcKeyRe = regexp.MustCompile(`"d2zJAe":"(AIza[0-9A-Za-z_-]{35})"`)
+// 页面 WIZ 里的 d2zJAe（API key）与 PI9W0b（X-Server-Token）。跟登录态无关，全局缓存一份。
+var (
+	wcKeyRe         = regexp.MustCompile(`"d2zJAe"\s*:\s*"(AIza[0-9A-Za-z_-]{35})"`)
+	wcServerTokenRe = regexp.MustCompile(`"PI9W0b"\s*:\s*("(?:[^"\\]|\\.)*")`)
+)
 
 const wcKeyTTL = 6 * time.Hour
 
 var (
-	wcKeyMu sync.Mutex
-	wcKey   string
-	wcKeyAt time.Time
+	wcKeyMu       sync.Mutex
+	wcKey         string
+	wcServerToken string
+	wcKeyAt       time.Time
 )
 
-func webChannelAPIKey(proxyURL string) (string, error) {
+func extractWCServerToken(body []byte) string {
+	m := wcServerTokenRe.FindSubmatch(body)
+	if m == nil {
+		return ""
+	}
+	var tok string
+	if json.Unmarshal(m[1], &tok) == nil {
+		return strings.TrimSpace(tok)
+	}
+	return ""
+}
+
+func invalidateWebChannelConfig() {
+	wcKeyMu.Lock()
+	wcKey = ""
+	wcServerToken = ""
+	wcKeyAt = time.Time{}
+	wcKeyMu.Unlock()
+}
+
+func webChannelConfig(proxyURL string) (string, string, error) {
 	wcKeyMu.Lock()
 	defer wcKeyMu.Unlock()
 	if wcKey != "" && time.Since(wcKeyAt) < wcKeyTTL {
-		return wcKey, nil
+		return wcKey, wcServerToken, nil
 	}
 	body, err := fetchAppPage("", 0, proxyURL)
 	if err != nil {
 		if wcKey != "" {
-			return wcKey, nil // 抓页失败先用旧的，key 很少变
+			return wcKey, wcServerToken, nil // 抓页失败先用旧的，key 很少变
 		}
-		return "", fmt.Errorf("取 processSession API key: %w", err)
+		return "", "", fmt.Errorf("取 processSession API key: %w", err)
 	}
 	m := wcKeyRe.FindSubmatch(body)
 	if m == nil {
 		if wcKey != "" {
-			return wcKey, nil
+			return wcKey, wcServerToken, nil
 		}
-		return "", errors.New("取 processSession API key: 页面里没有 d2zJAe")
+		return "", "", errors.New("取 processSession API key: 页面里没有 d2zJAe")
 	}
-	wcKey, wcKeyAt = string(m[1]), time.Now()
-	return wcKey, nil
+	wcKey = string(m[1])
+	wcServerToken = extractWCServerToken(body)
+	wcKeyAt = time.Now()
+	return wcKey, wcServerToken, nil
+}
+
+func webChannelAPIKey(proxyURL string) (string, error) {
+	k, _, err := webChannelConfig(proxyURL)
+	return k, err
 }
 
 // --- 请求头 ---
@@ -169,7 +201,12 @@ func wcHTTPHeaders(apiKey string, r wcRequest) string {
 	var b strings.Builder
 	add := func(k, v string) { b.WriteString(k + ":" + v + "\r\n") }
 	add("X-Goog-Api-Key", apiKey)
+	if r.ServerToken != "" {
+		add("X-Server-Token", r.ServerToken)
+	}
 	add("x-goog-ext-525001261-bin", wcModelHeaderBin(r.HexID, r.Mode, r.Think))
+	add("x-goog-ext-73010989-bin", "CAA=")
+	add("x-goog-ext-73010990-bin", "CAAQABgA")
 	add("X-WebChannel-Content-Type", "application/json+protobuf")
 	if r.Cookie != "" && r.SAPISID != "" {
 		add("Authorization", makeSAPISIDHash(r.SAPISID))
@@ -408,9 +445,12 @@ func wcParseStatus(p json.RawMessage) *wcStatusError {
 // 映射成状态码，body 是错误文本，让上层的重试和 cookie 健康度逻辑原样生效。
 func doWebChannelRequest(r wcRequest, proxyURL string, onLine func(string) error) (int, []byte, int64, []string, error) {
 	sendAt := time.Now()
-	apiKey, err := webChannelAPIKey(proxyURL)
+	apiKey, serverToken, err := webChannelConfig(proxyURL)
 	if err != nil {
 		return 0, nil, 0, nil, err
+	}
+	if r.ServerToken == "" {
+		r.ServerToken = serverToken
 	}
 	timeout := time.Duration(rtCfg().RequestTimeout) * time.Second
 	if timeout <= 0 {
@@ -440,6 +480,9 @@ func doWebChannelRequest(r wcRequest, proxyURL string, onLine func(string) error
 	hsBody, _ := io.ReadAll(io.LimitReader(hs.body, 1<<20))
 	hs.body.Close()
 	if hs.status != 200 {
+		if hs.status == 400 || hs.status == 401 || hs.status == 403 {
+			invalidateWebChannelConfig()
+		}
 		return hs.status, hsBody, 0, setCookie, nil
 	}
 	var sid string
@@ -587,7 +630,11 @@ func doWebChannelRequest(r wcRequest, proxyURL string, onLine func(string) error
 				return 200, []byte(raw.String()), ttfbOr(ttfb, sendAt), setCookie, nil
 			}
 			if ev.Err != nil {
-				return ev.Err.httpStatus(), []byte(ev.Err.Error()), ttfbOr(ttfb, sendAt), setCookie, nil
+				st := ev.Err.httpStatus()
+				if st == 400 || st == 401 || st == 403 {
+					invalidateWebChannelConfig()
+				}
+				return st, []byte(ev.Err.Error()), ttfbOr(ttfb, sendAt), setCookie, nil
 			}
 			if ev.Ack && !promptSent {
 				if err := sendPrompt(); err != nil {

@@ -103,6 +103,19 @@ func TestWCHTTPHeadersAuth(t *testing.T) {
 	if !strings.Contains(login, "Authorization:SAPISIDHASH ") || !strings.Contains(login, "X-Goog-AuthUser:1\r\n") {
 		t.Errorf("登录态缺授权头或账号序号: %q", login)
 	}
+	withTok := wcHTTPHeaders("AIzaKEY", wcRequest{ServerToken: "srv-tok-123"})
+	for _, want := range []string{
+		"X-Server-Token:srv-tok-123\r\n",
+		"x-goog-ext-73010989-bin:CAA=\r\n",
+		"x-goog-ext-73010990-bin:CAAQABgA\r\n",
+	} {
+		if !strings.Contains(withTok, want) {
+			t.Errorf("缺 %q: %q", want, withTok)
+		}
+	}
+	if tok := extractWCServerToken([]byte(`"PI9W0b":"abc\u003d\u003d"`)); tok != "abc==" {
+		t.Errorf("extractWCServerToken = %q, want abc==", tok)
+	}
 }
 
 func TestWCInnerWithoutPrompt(t *testing.T) {
